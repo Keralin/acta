@@ -151,6 +151,13 @@ describe("Overlay", () => {
     expect(spy).toHaveBeenCalledWith("m1");
   });
 
+  it("lista: abrir el acta también cierra el aviso", async () => {
+    const { api } = setup(snap({ state: "ready", meetingId: "m1" }));
+    const spy = vi.spyOn(api, "sessionDismiss");
+    await userEvent.click(await screen.findByRole("button", { name: "Abrir acta" }), { advanceTimers: vi.advanceTimersByTime });
+    expect(spy).toHaveBeenCalled();
+  });
+
   it("fallo: muestra el error y permite cerrar", async () => {
     const { api } = setup(snap({ state: "failed", meetingId: null, error: "Sin espacio" }));
     expect(await screen.findByText(/Sin espacio/)).toBeInTheDocument();

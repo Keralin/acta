@@ -71,7 +71,11 @@ export function OverlayContainer() {
       onStop={() => void api.sessionStop()}
       onAnswer={(p: Prompt, a) => void api.promptAnswer(p.id, a)}
       onDismiss={() => void api.sessionDismiss()}
-      onOpenMeeting={(id) => void api.mainWindowShow(id)}
+      onOpenMeeting={(id) => {
+        // Only Dismiss takes the session out of Ready; without it the pill stays up after opening.
+        void api.mainWindowShow(id);
+        void api.sessionDismiss();
+      }}
       onLive={(id) => void api.mainWindowShow(id)}
     />
   );
