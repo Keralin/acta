@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { AppRule, InstalledApp, Platform, Settings, VoiceprintSummary } from "../../api";
+import type { AppRule, AudioInput, InstalledApp, Platform, Settings, VoiceprintSummary } from "../../api";
 import { appDisplayName, platformLabel } from "../../shared/format";
 import { AppListEditor, type AppsSource, type PickedApp } from "../../shared/ui/AppListEditor";
 import { ChipsInput } from "../../shared/ui/ChipsInput";
@@ -182,13 +182,31 @@ export function GeneralSection({ user, cleanup, onCleanup, transcription, titles
 interface RecordingProps {
   autoStop: Settings["autoStop"];
   recording: Settings["recording"];
+  /** Micros conectados ahora; vacío si no se pudieron leer. */
+  inputs: AudioInput[];
   onAutoStop(v: Settings["autoStop"]): void;
   onRecording(v: Settings["recording"]): void;
 }
 
-export function RecordingSection({ autoStop, recording, onAutoStop, onRecording }: RecordingProps) {
+export function RecordingSection({ autoStop, recording, inputs, onAutoStop, onRecording }: RecordingProps) {
+  const systemDefault = inputs.find((i) => i.isDefault);
+  const chosen = recording.micDeviceUid;
   return (
     <Section title="Grabación y autoparada" hint="Evita grabaciones eternas cuando la llamada acaba y nadie pulsa parar.">
+      <Group title="Micrófono" foot="Si el micrófono elegido no está conectado al empezar, acta graba de la entrada de macOS.">
+        <Row label="Micrófono" hint="El que recoge tu voz. Elige el mismo que usas en la llamada.">
+          <Select label="Micrófono" value={chosen ?? ""} onChange={(e) => onRecording({ ...recording, micDeviceUid: e.target.value || null })}>
+            <option value="">{systemDefault ? `Entrada de macOS (${systemDefault.name})` : "Entrada de macOS"}</option>
+            {inputs.map((i) => (
+              <option key={i.uid} value={i.uid}>
+                {i.name}
+              </option>
+            ))}
+            {chosen && !inputs.some((i) => i.uid === chosen) ? <option value={chosen}>Micrófono elegido (no conectado)</option> : null}
+          </Select>
+        </Row>
+      </Group>
+
       <Group title="Parada automática" foot="Si hay silencio, acta pregunta en la pastilla. Si nadie responde, para sola y guarda la reunión.">
         <StepperRow
           label="Minutos de silencio antes de preguntar"
