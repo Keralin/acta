@@ -51,6 +51,8 @@ export interface MockState {
   liveLlm: (T.LlmOverride | null)[];
   systemProfile: T.SystemProfile;
   apps: T.InstalledApp[];
+  /** Si el «sistema» abriría acta al iniciar sesión. */
+  launchAtLogin: boolean;
 }
 
 /** Minúsculas y sin diacríticos, con el índice UTF-16 original de cada unidad. */
@@ -85,6 +87,7 @@ export function searchUtterances(utterances: T.Utterance[], query: string): T.Tr
 const CLI_MODELS: Partial<Record<T.ProviderKind["type"], string[]>> = {
   claudeCli: ["sonnet", "opus", "haiku"],
   codexCli: [],
+  cursorCli: ["auto"],
 };
 
 const GIB = 1024 ** 3;
@@ -370,6 +373,7 @@ export function createMockApi(seed: Partial<MockState> = {}): { api: ActaApi; co
     opened: [],
     exports: [],
     folders: [],
+    launchAtLogin: false,
     localLlm: mockLocalLlmStatus(),
     cleanup: [],
     kept: [],
@@ -753,7 +757,7 @@ export function createMockApi(seed: Partial<MockState> = {}): { api: ActaApi; co
       return structuredClone(state.apps);
     },
     async llmCliDetect() {
-      return { claude: "/opt/homebrew/bin/claude", codex: null, claudeEnv: {}, codexEnv: {} };
+      return { claude: "/opt/homebrew/bin/claude", codex: null, cursor: null, claudeEnv: {}, codexEnv: {}, cursorEnv: {} };
     },
     async llmListModels(baseUrl) {
       const key = baseUrl.trim().replace(/\/+$/, "");
@@ -761,6 +765,9 @@ export function createMockApi(seed: Partial<MockState> = {}): { api: ActaApi; co
       const models = state.remoteModels[key] ?? local?.models;
       if (!models) throw { code: "unavailable", message: `no se pudo conectar con ${key}/models: ¿está el servidor en marcha?` } satisfies T.ApiError;
       return [...models];
+    },
+    async llmListCursorModels() {
+      return [...(CLI_MODELS.cursorCli ?? [])];
     },
     async llmDetectLocal() {
       return structuredClone(state.local);
@@ -844,6 +851,13 @@ export function createMockApi(seed: Partial<MockState> = {}): { api: ActaApi; co
       return state.permissions.find((p) => p.kind === kind)?.status ?? "unknown";
     },
     async openSystemSettings() {},
+    async launchAtLoginGet() {
+      return state.launchAtLogin;
+    },
+    async launchAtLoginSet(enabled) {
+      state.launchAtLogin = enabled;
+      return state.launchAtLogin;
+    },
     async healthGet() {
       return state.snapshot.warnings;
     },
