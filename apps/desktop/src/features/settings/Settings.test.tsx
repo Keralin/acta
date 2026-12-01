@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { createMockApi } from "../../api";
-import { freshSettings } from "../../api/mock";
+import { defaultSettings, freshSettings } from "../../api/mock";
 import { ApiProvider } from "../../app/ApiContext";
 import { SettingsContainer } from "./SettingsContainer";
 
@@ -355,6 +355,29 @@ describe("SettingsContainer", () => {
     expect(screen.getByLabelText("Umbral de silencio (dBFS)")).toHaveValue(-50);
     await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
     await waitFor(() => expect(controls.state.settings.autoStop).toMatchObject({ silencePromptAfterMs: 240_000, maxDurationMs: 12_600_000 }));
+  });
+
+  it("el micrófono sigue a la entrada de macOS hasta que eliges uno", async () => {
+    const { controls } = setup();
+    await goTo("Grabación y autoparada");
+    const mic = await screen.findByRole("combobox", { name: "Micrófono" });
+    await waitFor(() => expect(within(mic).getByRole("option", { name: "Entrada de macOS (Micrófono del MacBook Pro)" })).toBeInTheDocument());
+    expect(mic).toHaveValue("");
+    await userEvent.selectOptions(mic, "AirPods");
+    await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+    await waitFor(() => expect(controls.state.settings.recording.micDeviceUid).toBe("AirPods-input"));
+    await userEvent.selectOptions(mic, "Entrada de macOS (Micrófono del MacBook Pro)");
+    await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+    await waitFor(() => expect(controls.state.settings.recording.micDeviceUid).toBeNull());
+  });
+
+  it("un micrófono elegido que no está conectado sigue elegido y lo dice", async () => {
+    const settings = defaultSettings();
+    setup({ settings: { ...settings, recording: { ...settings.recording, micDeviceUid: "AT2020-input" } } });
+    await goTo("Grabación y autoparada");
+    const mic = await screen.findByRole("combobox", { name: "Micrófono" });
+    expect(mic).toHaveValue("AT2020-input");
+    expect(within(mic).getByRole("option", { name: "Micrófono elegido (no conectado)" })).toBeInTheDocument();
   });
 
   it("acerca de: versión a la vista y la carpeta de datos en Avanzado", async () => {
