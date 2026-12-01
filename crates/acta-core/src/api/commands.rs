@@ -42,6 +42,7 @@
 //! | `settings_update` | `{ settings }` | `Settings` |
 //! | `llm_provider_test` | `{ providerId }` | `ProviderTestResult` |
 //! | `llm_cli_detect` | — | `CliDetection` |
+//! | `llm_list_cursor_models` | `{ binaryPath, extraEnv }` | `string[]` (`cursor-agent models`: los de la cuenta) |
 //! | `secret_set` | `{ providerId, value }` | `SecretRef` (Llavero; nunca se guarda en SQLite) |
 //! | `secret_delete` | `{ providerId }` | `null` |
 //! | `local_llm_status` | — | `LocalLlmStatus` (hardware, runtime, niveles y recomendación) |
@@ -128,6 +129,7 @@ pub mod command_names {
     pub const LAUNCH_AT_LOGIN_GET: &str = "launch_at_login_get";
     pub const LAUNCH_AT_LOGIN_SET: &str = "launch_at_login_set";
     pub const LLM_LIST_MODELS: &str = "llm_list_models";
+    pub const LLM_LIST_CURSOR_MODELS: &str = "llm_list_cursor_models";
     pub const LLM_DETECT_LOCAL: &str = "llm_detect_local";
     pub const OPEN_EXTERNAL_URL: &str = "open_external_url";
     pub const MEETING_EXPORT_TRANSCRIPT: &str = "meeting_export_transcript";
@@ -190,12 +192,17 @@ pub struct CliDetection {
     /// Ruta absoluta de `claude` si se encontró (login shell `zsh -lc 'command -v claude'`).
     pub claude: Option<String>,
     pub codex: Option<String>,
+    /// `cursor-agent` (Cursor CLI).
+    #[serde(default)]
+    pub cursor: Option<String>,
     /// Variables que fija el alias de `claude` (p. ej. `CLAUDE_CONFIG_DIR`),
     /// con `$HOME` ya expandido. Van a `ProviderKind::ClaudeCli.extra_env`.
     #[serde(default)]
     pub claude_env: BTreeMap<String, String>,
     #[serde(default)]
     pub codex_env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub cursor_env: BTreeMap<String, String>,
 }
 
 /// Micrófono disponible. `uid` es lo que se guarda en
