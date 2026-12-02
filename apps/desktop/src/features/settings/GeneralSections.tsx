@@ -78,7 +78,7 @@ export function GeneralSection({ user, cleanup, onCleanup, transcription, titles
             ))}
           </Select>
         </Row>
-        <div className="row">
+        <div className="row row-stack">
           <span className="row-text">
             <span className="row-label">Glosario</span>
             <span className="row-hint">Jerga, siglas y nombres propios que se transcriben mal (una palabra cada uno). Se corrigen al procesar la reunión. Intro o coma para añadir.</span>
