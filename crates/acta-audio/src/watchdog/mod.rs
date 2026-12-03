@@ -5,7 +5,7 @@
 
 use acta_core::permissions::PermissionKind;
 use acta_core::recording::{
-    AudioEvent, AudioFrame, HealthConfig, HealthMonitor, HealthWarning, Track,
+    AudioEvent, AudioFrame, HealthConfig, HealthMonitor, HealthWarning, Track, TrackInfo,
 };
 use acta_core::time::UnixMs;
 
@@ -52,6 +52,11 @@ impl Watchdog {
                 );
             }
         }
+    }
+
+    /// Para el registro de diagnóstico: ms sin frames y si llegó alguno.
+    pub fn track_info(&self, track: Track, now: UnixMs) -> Option<TrackInfo> {
+        self.monitor.track_info(track, now)
     }
 
     pub fn on_segment_finalized(&mut self, track: Track, at: UnixMs) {

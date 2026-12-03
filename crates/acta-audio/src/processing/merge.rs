@@ -16,6 +16,7 @@
 //!   (se descarta el `system`); si no, es bleed (se descarta el `mic`).
 
 use super::energy::TrackLevels;
+use super::mute::MuteTimeline;
 use acta_core::ids::{MeetingId, SpeakerId, VoiceprintId};
 use acta_core::recording::Track;
 use acta_core::time::MediaMs;
@@ -45,6 +46,10 @@ pub struct MergeInput {
     /// Energía de ambas pistas: sin ella no se sabe si el micro domina y los
     /// duplicados se resuelven a favor del sistema.
     pub levels: Option<TrackLevels>,
+    /// Cuándo estuvo silenciado el propio usuario según Teams. Un segmento
+    /// `mic` que cae entero en un tramo silenciado no se atribuye a «Yo».
+    /// Sin señal (Meet) es `None` y solo actúa el filtro de eco.
+    pub mute: Option<MuteTimeline>,
 }
 
 /// Solape mínimo con el hablante activo de Teams para ponerle su nombre.
@@ -110,7 +115,10 @@ fn is_bleed_only(seg: &AsrSegment, levels: Option<&TrackLevels>) -> bool {
 
 /// Resuelve el bleed y los duplicados: devuelve los segmentos `mic` que
 /// siguen siendo "Yo" y los `system` que se mantienen.
-fn resolve_bleed<'a>(
+///
+/// También lo usa la transcripción en vivo (`crate::live`): mismo criterio y
+/// mismos umbrales en directo y en el final.
+pub(crate) fn resolve_bleed<'a>(
     mic: &'a [AsrSegment],
     system: Vec<&'a AsrSegment>,
     levels: Option<&TrackLevels>,
@@ -209,7 +217,18 @@ pub fn merge_transcript(meeting_id: MeetingId, input: MergeInput) -> Transcript 
     let mut utterances: Vec<Utterance> = Vec::new();
 
     let system_all: Vec<&AsrSegment> = input.system.iter().filter(|s| !s.text.trim().is_empty()).collect();
-    let (mic_kept, system) = resolve_bleed(&input.mic, system_all, input.levels.as_ref());
+    // Lo que cae entero en un tramo en el que Teams decía que el usuario estaba
+    // silenciado no es «Yo». Se aparta ANTES del filtro de eco: si no, un
+    // segmento así podría «dominar» al sistema y llevarse por delante su
+    // gemelo, que es lo que de verdad sonó en la llamada. El audio sigue en la
+    // pista `mic`; aquí solo se deja de atribuir.
+    let mic_candidates: Vec<AsrSegment> = input
+        .mic
+        .iter()
+        .filter(|s| !input.mute.as_ref().is_some_and(|m| m.covers(s.start_ms, s.end_ms)))
+        .cloned()
+        .collect();
+    let (mic_kept, system) = resolve_bleed(&mic_candidates, system_all, input.levels.as_ref());
 
     // --- Yo ---
     if !mic_kept.is_empty() {
@@ -467,6 +486,68 @@ mod tests {
         );
         assert_eq!(t.utterances.len(), 2);
         assert!(t.utterances.iter().any(|u| name_of(&t, u).is_me));
+    }
+
+    use super::super::mute::MuteTimeline;
+    use acta_core::detection::{Participant, SpeakerSignal};
+    use acta_core::time::UnixMs;
+
+    fn muted_between(from_ms: u64, to_ms: u64) -> MuteTimeline {
+        let roster = |muted| SpeakerSignal::Roster {
+            participants: vec![Participant { name: "Edu".into(), is_self: true, muted: Some(muted) }],
+            at: UnixMs(0),
+        };
+        let mut t = MuteTimeline::default();
+        t.on_signal(&roster(true), from_ms);
+        t.on_signal(&roster(false), to_ms);
+        t
+    }
+
+    #[test]
+    fn mic_speech_inside_my_muted_span_is_not_me_even_without_levels() {
+        let t = merge_transcript(
+            MeetingId::from_u128(1),
+            MergeInput {
+                mic: vec![seg(12_000, 15_000, "esto no lo he dicho yo en la llamada")],
+                system: vec![seg(12_000, 15_000, "vale, seguimos entonces")],
+                mute: Some(muted_between(10_000, 30_000)),
+                ..MergeInput::default()
+            },
+        );
+        assert!(t.speakers.iter().all(|s| !s.is_me), "sin «Yo»");
+        assert_eq!(t.utterances.len(), 1);
+        assert_eq!(t.utterances[0].track, Track::System);
+    }
+
+    #[test]
+    fn a_muted_mic_segment_never_takes_the_remote_twin_with_it() {
+        // El micro «domina» (+6 dB): sin la regla de silencio se quedaría con
+        // la frase y descartaría la del sistema. Silenciado, manda el sistema.
+        let t = merge_transcript(
+            MeetingId::from_u128(1),
+            MergeInput {
+                mic: vec![seg(12_000, 15_000, "vamos a revisar el plan")],
+                system: vec![seg(12_000, 15_000, "Vamos a revisar el plan.")],
+                levels: Some(TrackLevels::constant(-25.0, -50.0, 20_000)),
+                mute: Some(muted_between(10_000, 30_000)),
+                ..MergeInput::default()
+            },
+        );
+        assert_eq!(t.utterances.len(), 1);
+        assert_eq!(t.utterances[0].track, Track::System);
+    }
+
+    #[test]
+    fn mic_speech_that_leaves_the_muted_span_or_has_no_mute_signal_stays_me() {
+        let input = |mute| MergeInput {
+            mic: vec![seg(25_000, 33_000, "ya me he desmuteado, perdonad")],
+            mute,
+            ..MergeInput::default()
+        };
+        let straddling = merge_transcript(MeetingId::from_u128(1), input(Some(muted_between(10_000, 30_000))));
+        assert!(straddling.speakers.iter().any(|s| s.is_me), "no cae entero: se conserva");
+        let meet = merge_transcript(MeetingId::from_u128(1), input(None));
+        assert!(meet.speakers.iter().any(|s| s.is_me), "sin señal (Meet) no se toca");
     }
 
     #[test]

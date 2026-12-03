@@ -13,16 +13,27 @@
 //! - Lo confirmado se guarda en `live/asr-<pista>.json` (`LiveAsrState`). Al
 //!   parar, el pipeline solo transcribe la cola desde `coveredMs`
 //!   ([`finish_track`]) en vez de toda la reunión.
+//! - «Yo»: un segmento del micro solo se muestra si de verdad es la voz del
+//!   usuario. Mismo criterio que el procesado final (`resolve_bleed` y sus
+//!   umbrales, más el silencio de Teams): lo que es el altavoz colándose en el
+//!   micro, o cae entero en un tramo en el que el usuario estaba silenciado,
+//!   no se enseña. Solo se OCULTA: sigue en el estado guardado y en el audio,
+//!   y el final decide con todos los datos.
 
 use crate::fileio::write_atomic;
+use crate::processing::energy::{Envelope, FRAME_MS, TrackLevels};
+use crate::processing::merge::resolve_bleed;
+use crate::processing::mute::MuteTimeline;
 use acta_core::api::{LIVE_SPEAKER_ME, LIVE_SPEAKER_OTHERS, LiveSegment, LiveTranscript};
 use acta_core::ids::MeetingId;
 use acta_core::layout::DataLayout;
 use acta_core::recording::Track;
+use acta_core::detection::SpeakerSignal;
 use acta_core::time::Clock;
 use acta_core::transcription::{AsrSegment, AsrWord, LivePartial, TranscribeRequest, Transcriber};
 use acta_core::PortResult;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -63,10 +74,68 @@ struct TapTrack {
     buf: Vec<i16>,
 }
 
+/// Frecuencia de la línea media (la del writer).
+const LEVEL_RATE: u64 = 16_000;
+/// Samples por frame de la envolvente.
+const LEVEL_FRAME: u64 = LEVEL_RATE * FRAME_MS / 1000;
+
+/// Envolvente de energía de una pista construida sobre la marcha, con el
+/// mismo formato que la del procesado final (`Envelope`, frames de 100 ms
+/// alineados con la línea media). Solo hay frames completos.
+struct LevelTrack {
+    env: Envelope,
+    /// Siguiente sample esperado.
+    end: u64,
+    sum: f64,
+    n: u64,
+}
+
+impl Default for LevelTrack {
+    fn default() -> Self {
+        Self { env: Envelope { frame_ms: FRAME_MS, power: Vec::new() }, end: 0, sum: 0.0, n: 0 }
+    }
+}
+
+impl LevelTrack {
+    fn close_frame(&mut self) {
+        self.env.power.push((self.sum / self.n.max(1) as f64) as f32);
+        self.sum = 0.0;
+        self.n = 0;
+    }
+
+    fn push_zeros(&mut self, mut count: u64) {
+        self.end += count;
+        if self.n > 0 {
+            let take = (LEVEL_FRAME - self.n).min(count);
+            self.n += take;
+            count -= take;
+            if self.n == LEVEL_FRAME {
+                self.close_frame();
+            }
+        }
+        let whole = count / LEVEL_FRAME;
+        let len = self.env.power.len() + whole as usize;
+        self.env.power.resize(len, 0.0);
+        self.n += count - whole * LEVEL_FRAME;
+    }
+
+    fn push(&mut self, data: &[i16]) {
+        self.end += data.len() as u64;
+        for &s in data {
+            self.sum += (f64::from(s) / 32_768.0).powi(2);
+            self.n += 1;
+            if self.n == LEVEL_FRAME {
+                self.close_frame();
+            }
+        }
+    }
+}
+
 /// Samples escritos por pista desde lo último confirmado.
 #[derive(Default)]
 pub struct LiveTap {
     tracks: Mutex<[TapTrack; 2]>,
+    levels: Mutex<[LevelTrack; 2]>,
 }
 
 fn ti(track: Track) -> usize {
@@ -79,6 +148,7 @@ fn ti(track: Track) -> usize {
 impl LiveTap {
     /// `position` = sample de `data[0]` en la línea media de la pista.
     pub fn append(&self, track: Track, position: u64, data: &[i16]) {
+        self.feed_levels(track, position, data);
         let mut all = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
         let t = &mut all[ti(track)];
         if t.buf.is_empty() && t.start == 0 {
@@ -94,6 +164,25 @@ impl LiveTap {
             return;
         }
         t.buf.extend_from_slice(data);
+    }
+
+    fn feed_levels(&self, track: Track, position: u64, data: &[i16]) {
+        let mut all = self.levels.lock().unwrap_or_else(|e| e.into_inner());
+        let t = &mut all[ti(track)];
+        if position > t.end {
+            t.push_zeros(position - t.end);
+        }
+        let skip = (t.end - position.min(t.end)) as usize;
+        if skip < data.len() {
+            t.push(&data[skip..]);
+        }
+    }
+
+    /// Envolventes de las dos pistas desde el principio de la grabación (no
+    /// se descartan al confirmar: son pequeñas, 10 números por segundo).
+    pub fn levels(&self) -> TrackLevels {
+        let all = self.levels.lock().unwrap_or_else(|e| e.into_inner());
+        TrackLevels { mic: all[0].env.clone(), system: all[1].env.clone() }
     }
 
     /// Sample siguiente al último escrito.
@@ -155,11 +244,15 @@ pub struct TrackLive {
     pub track: Track,
     pub state: LiveAsrState,
     pub provisional: Option<LiveSegment>,
+    /// Ids de segmentos del micro que NO son voz del usuario (eco de los
+    /// altavoces o micro silenciado en la llamada): no se muestran. El texto
+    /// sigue en `state` para el procesado final.
+    pub hidden: HashSet<String>,
 }
 
 impl TrackLive {
     pub fn new(track: Track) -> Self {
-        Self { track, state: LiveAsrState::default(), provisional: None }
+        Self { track, state: LiveAsrState::default(), provisional: None, hidden: HashSet::new() }
     }
 
     fn id(&self, index: usize) -> String {
@@ -239,6 +332,7 @@ impl TrackLive {
     pub fn all(&self) -> Vec<LiveSegment> {
         let mut out: Vec<LiveSegment> = self.state.segments.iter().enumerate().map(|(i, s)| self.live_segment(i, s, true)).collect();
         out.extend(self.provisional.clone());
+        out.retain(|s| !self.hidden.contains(&s.id));
         out
     }
 }
@@ -294,11 +388,23 @@ pub struct LiveSession {
     pub meeting_id: MeetingId,
     pub tap: Arc<LiveTap>,
     pub tracks: Mutex<Vec<TrackLive>>,
+    /// Cuándo estuvo silenciado el usuario según Teams (tiempo media).
+    pub mute: Mutex<MuteTimeline>,
 }
 
 impl LiveSession {
     pub fn new(meeting_id: MeetingId) -> Arc<Self> {
-        Arc::new(Self { meeting_id, tap: Arc::new(LiveTap::default()), tracks: Mutex::new(Track::ALL.into_iter().map(TrackLive::new).collect()) })
+        Arc::new(Self {
+            meeting_id,
+            tap: Arc::new(LiveTap::default()),
+            tracks: Mutex::new(Track::ALL.into_iter().map(TrackLive::new).collect()),
+            mute: Mutex::new(MuteTimeline::default()),
+        })
+    }
+
+    /// Una señal de Teams vista en `at_ms` (tiempo media).
+    pub fn on_speaker_signal(&self, signal: &SpeakerSignal, at_ms: u64) {
+        self.mute.lock().unwrap_or_else(|e| e.into_inner()).on_signal(signal, at_ms);
     }
 
     /// Todos los segmentos, en orden temporal.
@@ -308,6 +414,49 @@ impl LiveSession {
         segments.sort_by_key(|s| (s.start_ms, s.id.clone()));
         LiveTranscript { session_id: self.meeting_id, segments }
     }
+}
+
+fn as_asr(s: &LiveSegment) -> AsrSegment {
+    AsrSegment { start_ms: s.start_ms, end_ms: s.end_ms, text: s.text.clone(), confidence: None, words: vec![] }
+}
+
+/// ¿Este segmento del micro es la voz del usuario? Primero lo que dice Teams
+/// (silenciado: no es «Yo»); luego el MISMO filtro de eco que el procesado
+/// final. Ante la duda (sin niveles, sin gemelo, sin señal) es voz del usuario.
+fn is_user_voice(session: &LiveSession, seg: &LiveSegment) -> bool {
+    if session.mute.lock().unwrap_or_else(|e| e.into_inner()).covers(seg.start_ms, seg.end_ms) {
+        return false;
+    }
+    let system: Vec<AsrSegment> = {
+        let tracks = session.tracks.lock().unwrap_or_else(|e| e.into_inner());
+        tracks[ti(Track::System)].all().iter().map(as_asr).filter(|s| !s.text.trim().is_empty()).collect()
+    };
+    let mic = [as_asr(seg)];
+    let levels = session.tap.levels();
+    let (kept, _) = resolve_bleed(&mic, system.iter().collect(), Some(&levels));
+    !kept.is_empty()
+}
+
+/// Quita de lo que se enseña lo que el micro oyó pero no es del usuario, y
+/// se acuerda de ello (por id) para `all()`. Lo ya enseñado no se retira.
+fn keep_user_voice(session: &LiveSession, changed: Vec<LiveSegment>) -> Vec<LiveSegment> {
+    if changed.is_empty() {
+        return changed;
+    }
+    let verdicts: Vec<bool> = changed.iter().map(|s| is_user_voice(session, s)).collect();
+    let mut tracks = session.tracks.lock().unwrap_or_else(|e| e.into_inner());
+    let t = &mut tracks[ti(Track::Mic)];
+    let mut shown = Vec::with_capacity(changed.len());
+    for (seg, mine) in changed.into_iter().zip(verdicts) {
+        if mine {
+            t.hidden.remove(&seg.id);
+            shown.push(seg);
+        } else {
+            tracing::debug!(id = %seg.id, start_ms = seg.start_ms, "segmento del micro que no es del usuario: no se muestra como «Yo»");
+            t.hidden.insert(seg.id);
+        }
+    }
+    shown
 }
 
 /// Una vuelta del worker para una pista. Devuelve los cambios (vacío si no
@@ -346,6 +495,7 @@ pub async fn step_track(
         (changed, t.state.clone())
     };
     save_state(layout, session.meeting_id, track, &state)?;
+    let changed = if track == Track::Mic { keep_user_voice(session, changed) } else { changed };
     // Se guarda 1 s de margen por si la ventana siguiente necesita contexto.
     session.tap.drop_before(track, (state.covered_ms * rate / 1000).saturating_sub(rate));
     Ok(changed)
@@ -567,5 +717,127 @@ mod tests {
         assert_eq!(all[state.segments.len()].start_ms, state.covered_ms, "la cola empieza donde acaba lo confirmado");
         assert!(finish_track(&layout, MeetingId::from_u128(2), Track::Mic, &echo, None).await.unwrap_or_default().is_none());
         assert!(session.transcript().segments.windows(2).all(|w| w[0].start_ms <= w[1].start_ms));
+    }
+
+    // ---- «Yo» en vivo: mismo criterio que el final ----
+
+    fn live_seg(id: &str, start_ms: u64, end_ms: u64, text: &str) -> LiveSegment {
+        LiveSegment { id: id.into(), speaker: "yo".into(), text: text.into(), start_ms, end_ms, is_final: true }
+    }
+
+    fn self_roster(muted: Option<bool>) -> SpeakerSignal {
+        SpeakerSignal::Roster {
+            participants: vec![acta_core::detection::Participant { name: "Edu".into(), is_self: true, muted }],
+            at: acta_core::time::UnixMs(0),
+        }
+    }
+
+    fn level(amplitude: i16, ms: u64) -> Vec<i16> {
+        (0..ms * 16).map(|i| if i % 2 == 0 { amplitude } else { -amplitude }).collect()
+    }
+
+    #[test]
+    fn the_tap_builds_the_same_envelope_as_the_final_processing() {
+        let tap = LiveTap::default();
+        let a = tone(250); // 4 000 samples
+        tap.append(Track::Mic, 0, &a[..1_000]);
+        tap.append(Track::Mic, 1_000, &a[1_000..]); // cruza el borde de un frame
+        tap.append(Track::Mic, 5_000, &[100; 2_200]); // hueco de 1 000 samples: ceros
+        tap.append(Track::Mic, 7_000, &[7; 400]); // solapa 200: se descartan
+        let mut all = a;
+        all.resize(5_000, 0);
+        all.extend([100; 2_200]);
+        all.extend([7; 200]);
+        assert_eq!(all.len(), 7_400);
+        let expected = Envelope::from_samples(&all, 16_000, FRAME_MS);
+        let got = tap.levels().mic;
+        assert_eq!(got.frame_ms, FRAME_MS);
+        assert_eq!(got.power, expected.power[..4], "solo frames completos (7 400 / 1 600 = 4,6)");
+        assert!(tap.levels().system.power.is_empty());
+    }
+
+    #[test]
+    fn a_long_gap_in_the_tap_becomes_silent_frames_without_looping_per_sample() {
+        let tap = LiveTap::default();
+        tap.append(Track::System, 0, &level(1_000, 100));
+        tap.append(Track::System, 16_000 * 60, &level(1_000, 100));
+        let env = tap.levels().system;
+        assert_eq!(env.power.len(), 60 * 10 + 1);
+        assert!(env.power[1..600].iter().all(|&p| p == 0.0));
+        assert!(env.power[600] > 0.0);
+    }
+
+    #[test]
+    fn speaker_bleed_in_the_mic_is_not_shown_as_me_but_real_speech_is() {
+        let session = LiveSession::new(MeetingId::from_u128(1));
+        // 0-5 s: el micro casi mudo y el sistema alto (altavoz colándose).
+        session.tap.append(Track::Mic, 0, &level(100, 5_000));
+        session.tap.append(Track::System, 0, &level(8_000, 5_000));
+        // 5-10 s: el usuario habla y el sistema calla.
+        session.tap.append(Track::Mic, 80_000, &level(8_000, 5_000));
+        session.tap.append(Track::System, 80_000, &level(0, 5_000));
+        let bleed = live_seg("mic-0", 500, 4_500, "vamos a revisar el plan");
+        let mine = live_seg("mic-1", 5_500, 9_500, "buenos días a todos");
+        assert!(!is_user_voice(&session, &bleed));
+        assert!(is_user_voice(&session, &mine));
+        let shown = keep_user_voice(&session, vec![bleed, mine]);
+        assert_eq!(shown.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), vec!["mic-1"]);
+    }
+
+    #[test]
+    fn without_levels_or_a_twin_the_mic_segment_is_kept() {
+        let session = LiveSession::new(MeetingId::from_u128(1));
+        assert!(is_user_voice(&session, &live_seg("mic-0", 0, 2_000, "hola")), "ante la duda se conserva");
+    }
+
+    #[test]
+    fn a_twin_on_the_system_track_hides_the_mic_segment_unless_the_mic_dominates() {
+        let session = LiveSession::new(MeetingId::from_u128(1));
+        session.tap.append(Track::Mic, 0, &level(3_000, 3_000));
+        session.tap.append(Track::System, 0, &level(3_000, 3_000));
+        {
+            let mut tracks = session.tracks.lock().unwrap_or_else(|e| e.into_inner());
+            tracks[1].absorb(0, 3_000, true, vec![seg(0, 2_000, "Vamos a revisar el plan.")], &LiveConfig::default());
+        }
+        assert!(!is_user_voice(&session, &live_seg("mic-0", 0, 2_000, "vamos a revisar el plan")), "mismo nivel y misma frase: es eco");
+        // Si el micro domina con claridad (+6 dB) es la voz del usuario saliendo por el altavoz.
+        let session2 = LiveSession::new(MeetingId::from_u128(2));
+        session2.tap.append(Track::Mic, 0, &level(8_000, 3_000));
+        session2.tap.append(Track::System, 0, &level(1_000, 3_000));
+        {
+            let mut tracks = session2.tracks.lock().unwrap_or_else(|e| e.into_inner());
+            tracks[1].absorb(0, 3_000, true, vec![seg(0, 2_000, "Vamos a revisar el plan.")], &LiveConfig::default());
+        }
+        assert!(is_user_voice(&session2, &live_seg("mic-0", 0, 2_000, "vamos a revisar el plan")));
+    }
+
+    #[tokio::test]
+    async fn mic_segments_inside_my_muted_span_are_hidden_but_the_confirmed_text_is_kept_for_the_final() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let layout = DataLayout::new(dir.path());
+        let id = MeetingId::from_u128(3);
+        let session = LiveSession::new(id);
+        session.on_speaker_signal(&self_roster(Some(true)), 0);
+        session.tap.append(Track::Mic, 160_000, &tone(5_000)); // 10 s .. 15 s
+        let echo = Echo(Mutex::default());
+        let cfg = LiveConfig::default();
+        let c = step_track(&session, Track::Mic, &echo, &layout, None, &cfg).await.unwrap_or_default();
+        assert!(c.is_empty(), "nada que enseñar: {c:?}");
+        assert!(session.transcript().segments.is_empty());
+        let state = read_state(&layout, id, Track::Mic).unwrap_or_default();
+        assert!(!state.segments.is_empty(), "el texto confirmado sigue guardado: el final decide");
+    }
+
+    #[tokio::test]
+    async fn the_same_mic_speech_is_shown_when_teams_says_nothing_about_mute() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let layout = DataLayout::new(dir.path());
+        let session = LiveSession::new(MeetingId::from_u128(4));
+        session.on_speaker_signal(&self_roster(None), 0);
+        session.tap.append(Track::Mic, 160_000, &tone(5_000));
+        let echo = Echo(Mutex::default());
+        let c = step_track(&session, Track::Mic, &echo, &layout, None, &LiveConfig::default()).await.unwrap_or_default();
+        assert!(!c.is_empty());
+        assert!(!session.transcript().segments.is_empty());
     }
 }

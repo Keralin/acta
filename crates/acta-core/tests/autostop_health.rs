@@ -252,6 +252,35 @@ fn stalled_track_warns_after_stall_ms_and_clears_when_frames_resume() {
             }));
 }
 
+/// Diagnóstico de «la pista del sistema no está entregando audio»: el aviso
+/// debe poder decir cuánto hace que no llega un frame y si llegó alguno.
+#[test]
+fn track_info_reports_ms_since_the_last_frame_and_whether_any_arrived() {
+    let mut m = monitor();
+    assert_eq!(
+        m.track_info(Track::System, T0.plus_ms(4_000)),
+        Some(TrackInfo { ms_since_frame: 4_000, frames: 0 }),
+        "nunca llegó nada: se cuenta desde el arranque"
+    );
+    feed(&mut m, Track::System, false, T0.plus_ms(1_000));
+    feed(&mut m, Track::System, true, T0.plus_ms(1_100));
+    assert_eq!(
+        m.track_info(Track::System, T0.plus_ms(5_100)),
+        Some(TrackInfo { ms_since_frame: 4_000, frames: 2 }),
+        "los frames de ceros también cuentan como frames"
+    );
+}
+
+#[test]
+fn stalled_messages_name_the_track_and_say_what_happens_next() {
+    assert_eq!(
+        stalled_retrying_message(Track::System),
+        "La pista del sistema no entrega audio. Reintentando…"
+    );
+    assert!(stalled_retrying_message(Track::Mic).contains("del micrófono"));
+    assert!(stalled_gave_up_message(Track::System).contains("Detén la grabación"));
+}
+
 #[test]
 fn track_that_never_delivers_stalls_from_start() {
     let mut m = monitor();

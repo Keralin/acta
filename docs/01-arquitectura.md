@@ -138,6 +138,8 @@ Reglas que no son obvias:
 
 Cada aviso se emite al aparecer y otra vez con `cleared: true` al resolverse. La pastilla lo muestra (punto rojo + `message` en castellano).
 
+Recuperación de `trackStalled`: si una pista sigue parada, el supervisor llama a `AudioSource::rearm()` (parar y volver a arrancar la captura sin cerrar la reunión; el adaptador emite `Restarted` por el mismo stream, el writer tapa el hueco con silencio y no se pierde lo grabado). Hasta 3 intentos con esperas de 5 s (desde el aviso), 15 s y 30 s (desde el intento anterior); el contador se reinicia al volver el audio. Nunca en pausa, parando o con el permiso denegado; el silencio real (frames con ceros) no cuenta como pista parada. Mientras tanto el aviso dice «La pista … no entrega audio. Reintentando…». Aparición y resolución de cada aviso de pista quedan en el log (pista, ms sin frames, si llegó algún frame).
+
 ---
 
 ## 4. Protocolo sidecar ⇄ Rust (v1)
@@ -267,6 +269,7 @@ Durante la grabación, el supervisor guarda las `SpeakerSignal` (roster y hablan
   3. "Speaker N".
 - `confirmed` solo lo pone el usuario. La huella **solo se aprende** cuando el usuario confirma el nombre (`speaker_rename` con `remember: true`).
 - Eco: las utterances de `system` que se solapan ≥ 80 % con una de `mic` de texto casi igual se descartan.
+- «Yo» solo si es voz del usuario: un segmento `mic` que lo explica el audio `system` de la misma ventana (bleed del altavoz) no es «Yo» (`resolve_bleed`; la transcripción en vivo usa la MISMA función y los mismos umbrales). Además, si Teams dijo (roster `muted` del participante `is_self`, señal reciente) que el usuario estaba silenciado y el segmento cae ENTERO en ese tramo (±1,5 s), tampoco se atribuye a «Yo» (`processing::mute`). Sin señal (Meet) solo actúa el filtro de eco. El audio nunca se borra; ante la duda se conserva.
 - Limpieza con LLM (`transcription.llmCleanup`, encendida de fábrica; solo si hay proveedor): tras la fusión y antes del acta, `TranscriptCleaner` corrige el `text` de cada utterance (jerga con el glosario, puntuación, mayúsculas) en tandas de ≤ 40 segmentos / 6 000 caracteres. La respuesta debe traer los mismos ids en el mismo orden; si no, tiempo agotado o error, esa tanda se queda con el texto crudo y no se cachea. Caché `transcript/cleanup.json` (texto → limpio) invalidada por glosario, idioma y versión del prompt.
 - Troceo del audio para el ASR: el sidecar puntúa la pista con Silero VAD, corta en pausas (≥ 3 bloques de 256 ms por debajo de 0,8; tope 13,5 s cortando en el punto más callado), descarta el silencio y decodifica cada tramo en una pasada con tiempos exactos del fichero. Sin VAD, pista entera como antes (`ACTA_ASR_VAD=0` lo fuerza).
 

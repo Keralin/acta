@@ -87,6 +87,11 @@ pub struct Participant {
     pub name: String,
     /// La app lo marca como "tú" (el usuario).
     pub is_self: bool,
+    /// `Some(true)` = Teams lo muestra con el micro silenciado; `None` = no se
+    /// sabe (Meet, o la etiqueta no lo dice). Las señales guardadas antes de
+    /// existir este campo se leen como `None`.
+    #[serde(default)]
+    pub muted: Option<bool>,
 }
 
 /// Señales de nombres de hablante en vivo.
@@ -100,4 +105,38 @@ pub enum SpeakerSignal {
     },
     /// Hablante(s) activo(s) según la UI. Lista vacía = nadie habla.
     Active { names: Vec<String>, at: UnixMs },
+}
+
+impl SpeakerSignal {
+    /// Instante (pared) en que el sidecar vio la señal.
+    pub fn at(&self) -> UnixMs {
+        match self {
+            Self::Roster { at, .. } | Self::Active { at, .. } => *at,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn old_roster_signals_without_muted_still_load_as_unknown() {
+        let old = r#"{"kind":"roster","participants":[{"name":"Edu","isSelf":true}],"at":1700000000000}"#;
+        let SpeakerSignal::Roster { participants, .. } = serde_json::from_str(old).unwrap() else {
+            panic!("no es un roster");
+        };
+        assert_eq!(participants[0].muted, None);
+    }
+
+    #[test]
+    fn muted_survives_a_round_trip() {
+        let sig = SpeakerSignal::Roster {
+            participants: vec![Participant { name: "Edu".into(), is_self: true, muted: Some(true) }],
+            at: UnixMs(5),
+        };
+        let back: SpeakerSignal = serde_json::from_str(&serde_json::to_string(&sig).unwrap()).unwrap();
+        assert_eq!(back, sig);
+    }
 }

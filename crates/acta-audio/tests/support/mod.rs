@@ -45,6 +45,10 @@ pub struct FakeAudio {
     pub calls: Mutex<Vec<&'static str>>,
     pub retargets: Mutex<Vec<SystemTarget>>,
     pub fail_start: Mutex<Option<PortError>>,
+    /// Veces que el supervisor ha pedido rearmar la captura.
+    pub rearm_count: Mutex<u32>,
+    /// Si está, el siguiente `rearm` falla con este error.
+    pub rearm_fail: Mutex<Option<PortError>>,
 }
 
 impl FakeAudio {
@@ -109,6 +113,16 @@ impl AudioSource for FakeAudio {
         lock(&self.retargets).push(system);
         Ok(())
     }
+    /// Como el adaptador real: `Restarted` por el MISMO stream y nuevo origen.
+    async fn rearm(&self) -> PortResult<UnixMs> {
+        lock(&self.calls).push("rearm");
+        *lock(&self.rearm_count) += 1;
+        if let Some(e) = lock(&self.rearm_fail).take() {
+            return Err(e);
+        }
+        self.push(AudioEvent::Restarted { restarted_at: T0 });
+        Ok(T0)
+    }
 }
 
 // --------------------------------------------------------------------------
@@ -170,6 +184,8 @@ pub struct FakeScreen {
     /// Intentos de `start`, también los fallidos.
     pub attempts: Mutex<u32>,
     pub snapshots: Mutex<Vec<(CaptureReason, UnixMs, Option<String>)>>,
+    /// Si está, `start` espera a `notify_one()` (arranque lento de verdad).
+    pub gate: Mutex<Option<Arc<Notify>>>,
     pub layout: DataLayout,
 }
 impl FakeScreen {
@@ -180,6 +196,7 @@ impl FakeScreen {
             deny: Mutex::new(0),
             attempts: Mutex::new(0),
             snapshots: Mutex::new(vec![]),
+            gate: Mutex::new(None),
             layout,
         }
     }
@@ -202,6 +219,10 @@ impl FakeScreen {
 impl ScreenCapturer for FakeScreen {
     async fn start(&self, request: ScreenCaptureRequest) -> PortResult<EventStream<ScreenEvent>> {
         *lock(&self.attempts) += 1;
+        let gate = lock(&self.gate).clone();
+        if let Some(g) = gate {
+            g.notified().await;
+        }
         {
             let mut deny = lock(&self.deny);
             if *deny > 0 {
@@ -524,4 +545,11 @@ pub async fn eventually<F: FnMut() -> bool>(mut f: F) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("la condición no se cumplió a tiempo");
+}
+
+/// El arranque de la captura de pantalla va en una tarea: espera a que el
+/// supervisor haya procesado su resultado y a que `start` se haya llamado.
+pub async fn screen_ready(rig: &Rig, h: &acta_audio::supervisor::SupervisorHandle) {
+    eventually(|| !rig.screen.requests.lock().unwrap().is_empty()).await;
+    h.snapshot().await.unwrap();
 }

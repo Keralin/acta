@@ -80,6 +80,16 @@ struct TrackHealth {
     /// El adaptador está reconectando (cambio de dispositivo, sidecar...).
     restarting: bool,
     failed: bool,
+    /// Frames recibidos desde que empezó la grabación (diagnóstico).
+    frames: u64,
+}
+
+/// Lo que se sabe de una pista para el registro de diagnóstico: cuánto hace
+/// que no llega un frame y si llegó alguno alguna vez.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackInfo {
+    pub ms_since_frame: u64,
+    pub frames: u64,
 }
 
 /// Evalúa las reglas de salud. Pura: el tiempo llega en cada llamada, así que
@@ -117,6 +127,7 @@ impl HealthMonitor {
                         last_segment: started_at,
                         restarting: false,
                         failed: false,
+                        frames: 0,
                     },
                 )
             })
@@ -138,12 +149,21 @@ impl HealthMonitor {
         if let Some(t) = self.tracks.get_mut(&track) {
             t.last_frame = at;
             t.failed = false;
+            t.frames += 1;
             if all_zero {
                 t.zero_since.get_or_insert(at);
             } else {
                 t.zero_since = None;
             }
         }
+    }
+
+    /// Cuánto hace que no llega un frame de `track` y cuántos han llegado.
+    pub fn track_info(&self, track: Track, now: UnixMs) -> Option<TrackInfo> {
+        self.tracks.get(&track).map(|t| TrackInfo {
+            ms_since_frame: now.since(t.last_frame).max(0) as u64,
+            frames: t.frames,
+        })
     }
 
     pub fn on_segment_finalized(&mut self, track: Track, at: UnixMs) {
@@ -356,4 +376,17 @@ fn track_es(track: Track) -> &'static str {
 
 fn stalled_msg(track: Track) -> String {
     format!("La pista {} no está entregando audio.", track_es(track))
+}
+
+/// Texto del aviso mientras el supervisor rearma la captura él solo.
+pub fn stalled_retrying_message(track: Track) -> String {
+    format!("La pista {} no entrega audio. Reintentando…", track_es(track))
+}
+
+/// Texto del aviso cuando se agotaron los reintentos.
+pub fn stalled_gave_up_message(track: Track) -> String {
+    format!(
+        "La pista {} no entrega audio y no se ha podido recuperar. Detén la grabación y vuelve a empezar.",
+        track_es(track)
+    )
 }

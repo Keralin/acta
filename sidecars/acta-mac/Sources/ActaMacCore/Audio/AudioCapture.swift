@@ -27,6 +27,11 @@ actor TrackPipeline {
     private var paused = false
     private var lastData = Date()
     private var stalled = false
+    /// Diagnóstico (a stderr → logs/acta-mac.log): cuándo se enganchó la fuente
+    /// y si ya llegó algún dato de la HAL desde entonces (el callback de E/S no
+    /// puede loguear: se ve por el ring).
+    private var attachedAt = Date()
+    private var firstDataSeen = false
     private var drain: Task<Void, Never>?
     private var liveSink: (@Sendable ([Float]) -> Void)?
     private let expectSignal: @Sendable () -> Bool
@@ -52,6 +57,9 @@ actor TrackPipeline {
         resampler = MonoResampler(inRate: input.sampleRate)
         rate = RateEstimator(assumed: input.sampleRate)
         lastData = Date()
+        attachedAt = Date()
+        firstDataSeen = false
+        Log.info("\(track.rawValue): started (device \(input.device), \(Int(input.sampleRate)) Hz)")
         if drain == nil {
             drain = Task { [weak self] in
                 while !Task.isCancelled {
@@ -79,6 +87,7 @@ actor TrackPipeline {
         drain?.cancel()
         drain = nil
         await detach()
+        Log.info("\(track.rawValue): stopped (HAL data \(firstDataSeen ? "was" : "was never") received)")
     }
 
     private func flushPartial() async {
@@ -113,12 +122,18 @@ actor TrackPipeline {
         }
         if got {
             lastData = Date()
+            if !firstDataSeen {
+                firstDataSeen = true
+                let ms = Int(Date().timeIntervalSince(attachedAt) * 1000)
+                Log.info("\(track.rawValue): first HAL callback data after \(ms) ms")
+            }
             if stalled {
                 stalled = false
                 await output.emit(.audioTrackState(AudioTrackStateEvent(track: track, state: .running, message: nil)))
             }
         } else if !paused, !stalled, Date().timeIntervalSince(lastData) > 3 {
             stalled = true
+            Log.warn("\(track.rawValue): no audio from device for 3 s (HAL data \(firstDataSeen ? "had arrived before" : "never arrived since start"))")
             await output.emit(.audioTrackState(AudioTrackStateEvent(track: track, state: .stalled, message: "no audio from device for 3 s")))
         }
     }
