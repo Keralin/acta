@@ -144,7 +144,7 @@ async fn meeting_with_transcript(core: &AppCore, n: u128) -> MeetingId {
         .await
         .unwrap();
     let me = SpeakerId::from_u128(n * 10);
-    let speaker = Speaker { id: me, meeting_id: id, label: "Yo".into(), display_name: None, is_me: true, track: Track::Mic, diarization_label: None, name_source: NameSource::Me, confirmed: false, voiceprint_id: None };
+    let speaker = Speaker { id: me, meeting_id: id, label: "Yo".into(), display_name: None, is_me: true, track: Track::Mic, diarization_label: None, name_source: NameSource::Me, confirmed: false, voiceprint_id: None, name_evidence: None, name_suggestions: vec![] };
     let utt = |idx: u32, start: u64, text: &str| Utterance { idx, speaker_id: me, track: Track::Mic, start: MediaMs(start), end: MediaMs(start + 2_000), text: text.into(), confidence: None };
     core.store
         .save_transcript(Transcript {

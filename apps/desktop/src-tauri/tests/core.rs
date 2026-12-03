@@ -488,7 +488,7 @@ async fn searching_marks_the_meetings_it_finds_as_used() {
         .store
         .save_transcript(Transcript {
             meeting_id: id,
-            speakers: vec![Speaker { id: sp, meeting_id: id, label: "Yo".into(), display_name: None, is_me: true, track: Track::Mic, diarization_label: None, name_source: NameSource::Me, confirmed: false, voiceprint_id: None }],
+            speakers: vec![Speaker { id: sp, meeting_id: id, label: "Yo".into(), display_name: None, is_me: true, track: Track::Mic, diarization_label: None, name_source: NameSource::Me, confirmed: false, voiceprint_id: None, name_evidence: None, name_suggestions: vec![] }],
             utterances: vec![Utterance { idx: 0, speaker_id: sp, track: Track::Mic, start: MediaMs(0), end: MediaMs(900), text: "revisamos el presupuesto".into(), confidence: None }],
         })
         .await

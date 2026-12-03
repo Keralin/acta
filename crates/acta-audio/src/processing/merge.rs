@@ -245,6 +245,8 @@ pub fn merge_transcript(meeting_id: MeetingId, input: MergeInput) -> Transcript 
             name_source: NameSource::Me,
             confirmed: me.as_ref().is_some_and(|s| s.confirmed),
             voiceprint_id: None,
+        name_evidence: None,
+        name_suggestions: vec![],
         });
         for s in &mic_kept {
             utterances.push(utt(id, Track::Mic, s));
@@ -291,8 +293,11 @@ pub fn merge_transcript(meeting_id: MeetingId, input: MergeInput) -> Transcript 
             name_source,
             confirmed,
             voiceprint_id,
+            name_evidence: prev.as_ref().and_then(|p| p.name_evidence.clone()),
+            name_suggestions: prev.as_ref().map(|p| p.name_suggestions.clone()).unwrap_or_default(),
         });
     }
+    dedupe_display_names(&mut speakers);
     for (label, s) in assigned {
         if let Some(id) = ids.get(&label) {
             utterances.push(utt(*id, Track::System, s));
@@ -307,6 +312,69 @@ pub fn merge_transcript(meeting_id: MeetingId, input: MergeInput) -> Transcript 
         meeting_id,
         speakers,
         utterances,
+    }
+}
+
+/// Dos hablantes no pueden compartir nombre salvo que sea la misma huella
+/// (embeddings que casan → mismo `voiceprint_id`). Gana confirmed > voiceprint
+/// > appUi > transcript; el resto vuelve a genérico.
+fn dedupe_display_names(speakers: &mut [Speaker]) {
+    let fold = |s: &str| s.trim().to_lowercase();
+    let prio = |s: &Speaker| -> u8 {
+        match (s.confirmed, s.name_source) {
+            (true, _) => 4,
+            (_, NameSource::Voiceprint) => 3,
+            (_, NameSource::AppUi) => 2,
+            (_, NameSource::Transcript) => 1,
+            _ => 0,
+        }
+    };
+    let mut best: HashMap<String, usize> = HashMap::new();
+    for (i, s) in speakers.iter().enumerate() {
+        if s.is_me {
+            continue;
+        }
+        let Some(name) = s.display_name.as_deref().map(fold).filter(|n| !n.is_empty()) else { continue };
+        match best.get(&name).copied() {
+            None => {
+                best.insert(name, i);
+            }
+            Some(j) => {
+                let same_vp = speakers[i].voiceprint_id.is_some() && speakers[i].voiceprint_id == speakers[j].voiceprint_id;
+                if same_vp {
+                    continue;
+                }
+                if prio(&speakers[i]) > prio(&speakers[j]) {
+                    best.insert(name, i);
+                }
+            }
+        }
+    }
+    let keep: HashSet<usize> = speakers
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            if s.is_me {
+                return Some(i);
+            }
+            let name = s.display_name.as_deref().map(fold).filter(|n| !n.is_empty())?;
+            let &w = best.get(&name)?;
+            if i == w {
+                return Some(i);
+            }
+            let same_vp = s.voiceprint_id.is_some() && s.voiceprint_id == speakers[w].voiceprint_id;
+            same_vp.then_some(i)
+        })
+        .collect();
+    for (i, s) in speakers.iter_mut().enumerate() {
+        // Lo que confirmó el usuario no se toca: puede haber partido a una persona en dos.
+        if s.is_me || s.confirmed || keep.contains(&i) || s.display_name.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            continue;
+        }
+        s.display_name = None;
+        s.name_source = NameSource::Generic;
+        s.voiceprint_id = None;
+        s.name_evidence = None;
     }
 }
 
@@ -364,6 +432,49 @@ mod tests {
         let labels: Vec<_> = t.utterances.iter().map(|u| name_of(&t, u).label.clone()).collect();
         assert_eq!(labels, vec!["Yo", "Speaker 1", "Speaker 2", "Speaker 1"]);
         assert_eq!(t.utterances.iter().map(|u| u.idx).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn duplicate_names_are_dropped_unless_same_voiceprint() {
+        let mut vps = HashMap::new();
+        let vp = VoiceprintId::from_u128(9);
+        vps.insert("S0".to_string(), (vp, "Ana".to_string()));
+        vps.insert("S1".to_string(), (vp, "Ana".to_string())); // misma huella
+        let t = merge_transcript(
+            MeetingId::from_u128(1),
+            MergeInput {
+                system: vec![seg(0, 2_000, "uno"), seg(2_000, 4_000, "dos"), seg(4_000, 6_000, "tres")],
+                diarization: Some(diar(vec![turn("S0", 0, 2_000), turn("S1", 2_000, 4_000), turn("S2", 4_000, 6_000)])),
+                active: vec![ActiveSpan { start: MediaMs(4_000), end: MediaMs(6_000), names: vec!["Ana".into()] }],
+                voiceprints: vps,
+                ..MergeInput::default()
+            },
+        );
+        let named: Vec<_> = t.speakers.iter().filter(|s| !s.is_me).map(|s| (s.diarization_label.as_deref(), s.display_name.as_deref(), s.voiceprint_id)).collect();
+        assert!(named.iter().filter(|(_, n, _)| *n == Some("Ana")).count() >= 2, "misma huella puede repetir: {named:?}");
+        let s2 = t.speakers.iter().find(|s| s.diarization_label.as_deref() == Some("S2")).unwrap();
+        assert!(s2.display_name.is_none(), "sin misma huella no se duplica el nombre: {s2:?}");
+    }
+
+    #[test]
+    fn a_name_the_user_confirmed_is_never_removed_even_if_repeated() {
+        let mk = |n: u128, confirmed: bool| Speaker {
+            id: SpeakerId::from_u128(n),
+            meeting_id: MeetingId::from_u128(1),
+            label: format!("Speaker {n}"),
+            display_name: Some("Ana".into()),
+            is_me: false,
+            track: Track::System,
+            diarization_label: Some(format!("S{n}")),
+            name_source: if confirmed { NameSource::User } else { NameSource::Transcript },
+            confirmed,
+            voiceprint_id: None,
+            name_evidence: None,
+            name_suggestions: vec![],
+        };
+        let mut sp = vec![mk(1, true), mk(2, true), mk(3, false)];
+        dedupe_display_names(&mut sp);
+        assert_eq!(sp.iter().map(|s| s.display_name.as_deref()).collect::<Vec<_>>(), [Some("Ana"), Some("Ana"), None]);
     }
 
     #[test]

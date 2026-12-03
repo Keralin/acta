@@ -18,7 +18,7 @@ mod locate;
 pub use locate::{SIDECAR_ENV, locate_sidecar};
 
 use crate::protocol::{
-    Command, ErrorCode, EventEnvelope, HelloArgs, HelloResult, Incoming, MAX_LINE_BYTES,
+    Command, ErrorCode, Event, EventEnvelope, HelloArgs, HelloResult, Incoming, MAX_LINE_BYTES,
     PROTOCOL_VERSION, Request, Response,
 };
 use acta_core::time::{Clock, SystemClock, UnixMs};
@@ -123,6 +123,32 @@ impl Shared {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Nivel de un `log` del sidecar → `tracing` (stderr sigue yendo aparte a
+/// `acta_mac`). Así el aviso «Accessibility not granted» deja de vivir solo
+/// en el stdout del hijo.
+pub(crate) fn trace_sidecar_log(level: &str, message: &str) {
+    match level {
+        "error" => tracing::error!(target: "acta_mac", "{message}"),
+        "warn" => tracing::warn!(target: "acta_mac", "{message}"),
+        "debug" => tracing::debug!(target: "acta_mac", "{message}"),
+        "trace" => tracing::trace!(target: "acta_mac", "{message}"),
+        _ => tracing::info!(target: "acta_mac", "{message}"),
+    }
+}
+
+/// Qué macro usaría `trace_sidecar_log` (para probar el mapeo sin capturar
+/// el subscriber de tracing).
+#[cfg(test)]
+pub(crate) fn sidecar_log_tracing_level(level: &str) -> &'static str {
+    match level {
+        "error" => "error",
+        "warn" => "warn",
+        "debug" => "debug",
+        "trace" => "trace",
+        _ => "info",
+    }
 }
 
 /// Handle compartido (Clone) al sidecar. Cuando se sueltan TODOS los handles,
@@ -405,7 +431,12 @@ async fn read_stdout(shared: Arc<Shared>, stdout: tokio::process::ChildStdout, c
                 }
                 None => tracing::debug!("acta-mac: response for unknown id {}", resp.id),
             },
-            Ok(Incoming::Event(env)) => shared.publish(SidecarMessage::Event(env)),
+            Ok(Incoming::Event(env)) => {
+                if let Event::Log(log) = &env.event {
+                    trace_sidecar_log(&log.level, &log.message);
+                }
+                shared.publish(SidecarMessage::Event(env));
+            }
             Err(e) => {
                 let preview: String = line.chars().take(120).collect();
                 tracing::warn!("acta-mac: bad stdout line ({e}): {preview}");
@@ -598,6 +629,16 @@ async fn dead_mode(shared: &Shared, ctl_rx: &mut mpsc::Receiver<Ctl>) {
 mod tests {
     use super::*;
     use crate::protocol::ProtocolError;
+
+    #[test]
+    fn sidecar_log_levels_map_to_tracing() {
+        assert_eq!(sidecar_log_tracing_level("error"), "error");
+        assert_eq!(sidecar_log_tracing_level("warn"), "warn");
+        assert_eq!(sidecar_log_tracing_level("info"), "info");
+        assert_eq!(sidecar_log_tracing_level("debug"), "debug");
+        assert_eq!(sidecar_log_tracing_level("trace"), "trace");
+        assert_eq!(sidecar_log_tracing_level("weird"), "info");
+    }
 
     #[test]
     fn command_names_come_from_the_wire_tag() {

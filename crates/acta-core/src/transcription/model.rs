@@ -86,6 +86,18 @@ pub enum NameSource {
     Generic,
 }
 
+/// Candidato de nombre para la UI de renombrar (LLM, huella cercana o historial).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeakerNameSuggestion {
+    pub name: String,
+    /// Cita o razón breve; vacía en historial/huella.
+    #[serde(default)]
+    pub evidence: String,
+    /// `transcript` | `voiceprint` | `history`.
+    pub source: String,
+}
+
 /// Hablante dentro de UNA reunión.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,6 +116,12 @@ pub struct Speaker {
     /// El usuario confirmó el nombre (solo entonces se aprende la huella).
     pub confirmed: bool,
     pub voiceprint_id: Option<VoiceprintId>,
+    /// Cita que justifica un nombre deducido (`name_source = transcript`).
+    #[serde(default)]
+    pub name_evidence: Option<String>,
+    /// Otros candidatos al renombrar (LLM, huella bajo umbral, historial).
+    #[serde(default)]
+    pub name_suggestions: Vec<SpeakerNameSuggestion>,
 }
 
 impl Speaker {

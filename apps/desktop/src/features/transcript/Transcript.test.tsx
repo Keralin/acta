@@ -48,6 +48,25 @@ describe("TranscriptTab", () => {
     expect(p.onRename).toHaveBeenCalledWith(d.transcript.speakers[1]!.id, "Luis", true);
   });
 
+  it("al pulsar un hablante sin nombre ofrece sugerencias y Enter guarda con recordar marcado", async () => {
+    const base = sampleMeeting().transcript;
+    const speaker = {
+      ...base.speakers[1]!,
+      displayName: null,
+      nameSource: "generic" as const,
+      nameSuggestions: [{ name: "Marta", evidence: "soy Marta", source: "transcript" }],
+    };
+    const transcript = { ...base, speakers: [base.speakers[0]!, speaker] };
+    const p = setup({ transcript, voiceprintNames: ["Luis"] });
+    await userEvent.click(screen.getByRole("button", { name: "Speaker 1" }));
+    expect(screen.getByRole("list", { name: "Nombres sugeridos" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Marta/ })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Recordar esta voz" })).toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: /Marta/ }));
+    await userEvent.type(screen.getByRole("combobox", { name: "Nombre del hablante" }), "{Enter}");
+    expect(p.onRename).toHaveBeenCalledWith(speaker.id, "Marta", true);
+  });
+
   it("puede renombrar sin recordar la voz", async () => {
     const p = setup();
     await userEvent.click(screen.getByRole("button", { name: "Renombrar a Ana" }));

@@ -259,7 +259,7 @@ Solo cuentan las apps de `Settings.detection.rules` (lista blanca), así que Typ
 | `indexing` | Chunks, FTS y vectores, más el embedding medio de la reunión | `SearchIndex` |
 | `pruningCaptures` | Promueve las candidatas cercanas a `key_moments` (`llmPick`) y borra el resto | `MeetingStore` |
 
-Durante la grabación, el supervisor guarda las `SpeakerSignal` (roster y hablante activo) en `meetings/<id>/live/speakers.jsonl` para usarlas en el paso de nombres.
+Durante la grabación, el supervisor guarda las `SpeakerSignal` (roster y hablante activo) en `meetings/<id>/live/speakers.jsonl` para usarlas en el paso de nombres. Los eventos `log` del sidecar (stdout) se vuelcan a `tracing` en `acta-mac-bridge` con su nivel. `speakers.watch` registra un diagnóstico sin nombres (accesibilidad, ventanas, nodos, reunión, roster, activo) y, si a los 30 s el sidecar sigue sin Accesibilidad, emite `permissions.changed` → `SpeakerSignal::AccessibilityMissing` → `HealthIssue::PermissionMissing` («acta no puede ver los nombres de Teams: falta Accesibilidad»), una vez por reunión y sin parar la grabación. La comprobación es la del sidecar (`AXIsProcessTrusted`), no la de `acta.app` (pueden diferir por la caché TCC).
 
 ### 6.3 Diarización en vivo (pista system)
 
@@ -279,8 +279,10 @@ Mientras se graba (y solo si `transcription.diarization` y hay `live_asr`), una 
 - Nombre de cada hablante diarizado, por este orden:
   1. Huella de voz con similitud ≥ 0,75 y el mismo `model`.
   2. Hablante activo de Teams con mayor solape temporal.
-  3. "Speaker N".
-- `confirmed` solo lo pone el usuario. La huella **solo se aprende** cuando el usuario confirma el nombre (`speaker_rename` con `remember: true`).
+  3. "Speaker N" (luego el LLM deduce nombres con evidencia citada: presentaciones, vocativos con respuesta, despedidas; título y participantes como candidatos; sin inventar).
+- Dos hablantes no comparten el mismo nombre salvo que casen la misma huella (`voiceprint_id`). El nombre del usuario nunca se asigna a otro.
+- `confirmed` solo lo pone el usuario. La huella **solo se aprende** cuando el usuario confirma el nombre (`speaker_rename` con `remember: true`; al renombrar, «Recordar esta voz» viene marcado por defecto).
+- Al renombrar, la UI ofrece candidatos (`name_suggestions`: LLM con evidencia, huellas bajo el umbral, nombres recordados) e Intro guarda.
 - Eco: las utterances de `system` que se solapan ≥ 80 % con una de `mic` de texto casi igual se descartan.
 - «Yo» solo si es voz del usuario: un segmento `mic` que lo explica el audio `system` de la misma ventana (bleed del altavoz) no es «Yo» (`resolve_bleed`; la transcripción en vivo usa la MISMA función y los mismos umbrales). Además, si Teams dijo (roster `muted` del participante `is_self`, señal reciente) que el usuario estaba silenciado y el segmento cae ENTERO en ese tramo (±1,5 s), tampoco se atribuye a «Yo» (`processing::mute`). Sin señal (Meet) solo actúa el filtro de eco. El audio nunca se borra; ante la duda se conserva.
 - Limpieza con LLM (`transcription.llmCleanup`, encendida de fábrica; solo si hay proveedor): tras la fusión y antes del acta, `TranscriptCleaner` corrige el `text` de cada utterance (jerga con el glosario, puntuación, mayúsculas) en tandas de ≤ 40 segmentos / 6 000 caracteres. La respuesta debe traer los mismos ids en el mismo orden; si no, tiempo agotado o error, esa tanda se queda con el texto crudo y no se cachea. Caché `transcript/cleanup.json` (texto → limpio) invalidada por glosario, idioma y versión del prompt.

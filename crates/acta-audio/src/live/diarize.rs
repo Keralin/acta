@@ -187,7 +187,7 @@ impl LiveSpeakerBook {
                     });
                 }
             }
-            SpeakerSignal::Roster { .. } => {}
+            SpeakerSignal::Roster { .. } | SpeakerSignal::AccessibilityMissing { .. } => {}
         }
     }
 

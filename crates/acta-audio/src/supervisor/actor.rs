@@ -14,7 +14,7 @@ use crate::watchdog::Watchdog;
 use crate::writer::{SegmentWriter, SegmentWriterConfig, read_manifest};
 use acta_core::EventStream;
 use acta_core::api::{MeetingUpdated, SessionSnapshot};
-use acta_core::detection::{DetectionConfig, DetectionEvent, MeetingApp, Platform};
+use acta_core::detection::{DetectionConfig, DetectionEvent, MeetingApp, Platform, SpeakerSignal};
 use acta_core::ids::MeetingId;
 use acta_core::library::{MeetingPatch, MeetingQuery, MeetingStatus, NewMeeting};
 use acta_core::permissions::PermissionKind;
@@ -405,20 +405,35 @@ impl Actor {
             }
             Msg::Detection(ev) => self.on_detection(ev).await,
             Msg::Speaker { gen_id, signal } => {
-                if let Some(r) = self.rec.as_ref().filter(|r| r.gen_id == gen_id) {
-                    let path = self.ports.layout.live_speakers_path(r.meeting_id);
-                    if let Err(e) = append_jsonl(&path, &signal) {
-                        tracing::warn!("no se pudo guardar la señal de hablante: {e}");
-                    }
-                    if let Some(session) = &r.live_session {
-                        let at = lock(&r.core).wall_to_media(signal.at());
-                        let renamed = session.on_speaker_signal(&signal, at.0);
-                        if !renamed.is_empty() {
-                            self.emit(SupervisorEvent::LiveTranscript(acta_core::api::LiveTranscript {
-                                session_id: session.meeting_id,
-                                segments: renamed,
-                            }));
-                        }
+                let Some(r) = self.rec.as_ref().filter(|r| r.gen_id == gen_id) else {
+                    return true;
+                };
+                let core = r.core.clone();
+                let meeting_id = r.meeting_id;
+                let live_session = r.live_session.clone();
+                if matches!(signal, SpeakerSignal::AccessibilityMissing { .. }) {
+                    let at = signal.at();
+                    lock(&core).watchdog.on_permission_missing(PermissionKind::Accessibility, at);
+                    let ws = lock(&core).watchdog.tick(at, None);
+                    self.handle_warnings(ws);
+                    return true;
+                }
+                // Roster/activo implica que el sidecar ya lee AX: quita el aviso.
+                lock(&core).watchdog.on_permission_granted(PermissionKind::Accessibility);
+                let path = self.ports.layout.live_speakers_path(meeting_id);
+                if signal.persist()
+                    && let Err(e) = append_jsonl(&path, &signal)
+                {
+                    tracing::warn!("no se pudo guardar la señal de hablante: {e}");
+                }
+                if let Some(session) = live_session {
+                    let at = lock(&core).wall_to_media(signal.at());
+                    let renamed = session.on_speaker_signal(&signal, at.0);
+                    if !renamed.is_empty() {
+                        self.emit(SupervisorEvent::LiveTranscript(acta_core::api::LiveTranscript {
+                            session_id: session.meeting_id,
+                            segments: renamed,
+                        }));
                     }
                 }
             }

@@ -74,7 +74,8 @@ fn words(s: &str) -> Vec<String> {
 }
 
 /// ¿Puede haber un nombre en la línea? Una palabra en mayúscula que no
-/// empieza frase ("gracias, Marta"), o una presentación ("soy marta").
+/// empieza frase ("gracias, Marta"), presentación ("soy marta"), despedida
+/// ("hasta luego, pepe") o llamada directa ("ana, ¿cómo lo ves?").
 fn mentions_a_name(text: &str) -> bool {
     let mut sentence_start = true;
     for raw in text.split_whitespace() {
@@ -82,10 +83,19 @@ fn mentions_a_name(text: &str) -> bool {
         if !sentence_start && w.chars().next().is_some_and(char::is_uppercase) {
             return true;
         }
+        // "Ana, ¿cómo…?" al inicio de frase: nombre + coma.
+        if sentence_start && raw.contains(',') && w.chars().next().is_some_and(char::is_uppercase) && w.chars().count() >= 2 {
+            return true;
+        }
         sentence_start = raw.ends_with(['.', '?', '!', ':']) || w.is_empty();
     }
     let low = fold(text);
-    ["soy ", "me llamo ", "mi nombre es ", "i'm ", "my name is ", "this is "].iter().any(|p| low.contains(p))
+    [
+        "soy ", "me llamo ", "mi nombre es ", "i'm ", "my name is ", "this is ",
+        "hasta luego", "adios ", "adiós ", "bye ", "buenos dias", "buenos días", "good morning", "good night",
+    ]
+    .iter()
+    .any(|p| low.contains(p))
 }
 
 /// Todo el transcript si cabe; si no, las líneas con posibles nombres y su
@@ -160,11 +170,18 @@ fn accept(input: &SpeakerNamingInput, entries: Vec<Entry>, transcript_words: &BT
         .filter_map(|s| s.display_name.as_deref().map(fold))
         .collect();
     let participant_words: BTreeSet<String> = input.participants.iter().flat_map(|p| words(p)).collect();
+    let title_words: BTreeSet<String> = words(&input.title).into_iter().collect();
+    let candidate_extra: BTreeSet<String> = participant_words.union(&title_words).cloned().collect();
 
     let mut ok: Vec<Cand> = Vec::new();
     for e in entries {
         let Some(&id) = targets.get(&fold(&e.etiqueta)) else { continue };
         let Some(conf) = rank(&e.confianza) else { continue };
+        let evidence = e.evidencia.trim().to_owned();
+        // Sin cita literal no hay nombre: no inventes.
+        if evidence.is_empty() {
+            continue;
+        }
         let name = e.nombre.unwrap_or_default().trim().trim_matches(['"', '«', '»', '\'', '.', ',']).trim().to_owned();
         let ws = words(&name);
         if ws.is_empty() || ws.len() > 4 || name.chars().count() > 60 || is_generic(&name) {
@@ -173,13 +190,17 @@ fn accept(input: &SpeakerNamingInput, entries: Vec<Entry>, transcript_words: &BT
         if self_full.contains(&fold(&name)) || self_words.contains(&ws[0]) || taken.contains(&fold(&name)) {
             continue;
         }
-        // Con base: el nombre de pila se oye en la reunión; el resto, o se
-        // oye o viene de un participante conocido.
-        let grounded = transcript_words.contains(&ws[0]) && ws.iter().all(|w| transcript_words.contains(w) || participant_words.contains(w));
+        // Con base: el nombre de pila se oye en la reunión (o en el título /
+        // participantes); el resto, o se oye o viene de ahí. La evidencia
+        // citada tiene que aparecer en la transcripción.
+        let evidence_ok = words(&evidence).iter().any(|w| transcript_words.contains(w));
+        let grounded = evidence_ok
+            && transcript_words.contains(&ws[0])
+            && ws.iter().all(|w| transcript_words.contains(w) || candidate_extra.contains(w));
         if !grounded {
             continue;
         }
-        ok.push((id, name, e.evidencia.trim().to_owned(), conf));
+        ok.push((id, name, evidence, conf));
     }
     // Un nombre por hablante y un hablante por nombre: gana la mayor
     // confianza; empate = ambiguo, fuera.
@@ -304,9 +325,13 @@ mod tests {
     }
 
     fn reply(entries: &[(&str, Option<&str>, &str)]) -> String {
+        // La evidencia es la propia mención del nombre (como en una cita real).
         let items: Vec<_> = entries
             .iter()
-            .map(|(l, n, c)| serde_json::json!({"etiqueta": l, "nombre": n, "confianza": c, "evidencia": "cita"}))
+            .map(|(l, n, c)| {
+                let ev = n.unwrap_or("");
+                serde_json::json!({"etiqueta": l, "nombre": n, "confianza": c, "evidencia": ev})
+            })
             .collect();
         serde_json::json!({ "hablantes": items }).to_string()
     }
@@ -322,6 +347,7 @@ mod tests {
         let p = Arc::new(FakeProvider::new(vec![&reply(&[("Speaker 1", Some("María"), "alta"), ("Speaker 2", Some("Pepe"), "media")])]));
         let g = LlmSpeakerNamer::new(p.clone()).name_speakers(input(&lines)).await.expect("ok");
         assert_eq!(names(&g), vec![(2, "María"), (3, "Pepe")]);
+        assert!(g.iter().all(|x| !x.evidence.is_empty()), "{g:?}");
         let req = &p.requests.lock().unwrap()[0];
         let user = &req.messages[0].content;
         assert!(user.contains("Speaker 1: Hola, soy María"), "{user}");
@@ -330,7 +356,27 @@ mod tests {
         assert!(user.contains("Marta López"), "los participantes conocidos van como pista: {user}");
         let sys = req.system.clone().expect("sys");
         assert!(sys.contains("Edu Navajas") && !sys.contains("{{"), "{sys}");
+        assert!(sys.contains("Ana, ¿cómo lo ves?"), "vocativo con respuesta: {sys}");
+        assert!(sys.contains("hasta luego"), "despedidas: {sys}");
         assert!(req.json_schema.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_name_called_before_the_reply_names_the_responder() {
+        // «Carmen» (no «Ana»: Ana ya es hablante conocido en el fixture).
+        let lines = [(1, "Carmen, ¿cómo lo ves?"), (2, "Yo lo veo bien, tiramos."), (3, "Hasta luego, Pepe.")];
+        let p = Arc::new(FakeProvider::new(vec![&reply(&[("Speaker 1", Some("Carmen"), "media"), ("Speaker 2", Some("Pepe"), "media")])]));
+        let g = LlmSpeakerNamer::new(p).name_speakers(input(&lines)).await.expect("ok");
+        assert_eq!(names(&g), vec![(2, "Carmen"), (3, "Pepe")]);
+    }
+
+    #[tokio::test]
+    async fn empty_evidence_is_rejected_even_with_a_plausible_name() {
+        let lines = [(2, "Hola, soy María.")];
+        let raw = serde_json::json!({"hablantes":[{"etiqueta":"Speaker 1","nombre":"María","confianza":"alta","evidencia":""}]}).to_string();
+        let p = Arc::new(FakeProvider::new(vec![&raw]));
+        let g = LlmSpeakerNamer::new(p).name_speakers(input(&lines)).await.expect("ok");
+        assert!(g.is_empty(), "{g:?}");
     }
 
     #[tokio::test]

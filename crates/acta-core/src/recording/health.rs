@@ -230,7 +230,9 @@ impl HealthMonitor {
             }
             PermissionKind::Microphone => "Falta el permiso del Micrófono: tu voz no se está grabando. Actívalo en Ajustes del Sistema › Privacidad › Micrófono.",
             PermissionKind::SystemAudio => "Falta el permiso de Audio del sistema: no se graba a los demás. Actívalo en Ajustes del Sistema › Privacidad.",
-            PermissionKind::Accessibility => "Accesibilidad sin permiso: no se sabrá quién habla en Teams (el audio se graba bien).",
+            PermissionKind::Accessibility => {
+                "acta no puede ver los nombres de Teams: falta Accesibilidad. Actívala en Ajustes del Sistema › Privacidad › Accesibilidad; si ya está activada, quita acta de la lista (−) y vuelve a añadirla (la app no va firmada y macOS puede guardar el permiso de la versión anterior). El audio se graba bien."
+            }
             PermissionKind::Automation => "Automatización sin permiso: no se detectará Google Meet (el audio se graba bien).",
         };
         self.missing.insert(permission, message.into());

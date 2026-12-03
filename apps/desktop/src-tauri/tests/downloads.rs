@@ -72,6 +72,8 @@ async fn meeting(core: &AppCore, n: u128, title: &str) -> MeetingId {
         name_source: NameSource::Generic,
         confirmed: false,
         voiceprint_id: None,
+        name_evidence: None,
+        name_suggestions: vec![],
     };
     let utt = |idx: u32, k: u128, start: u64, text: &str| Utterance { idx, speaker_id: SpeakerId::from_u128(k), track: Track::Mic, start: MediaMs(start), end: MediaMs(start + 2_000), text: text.into(), confidence: None };
     core.store
