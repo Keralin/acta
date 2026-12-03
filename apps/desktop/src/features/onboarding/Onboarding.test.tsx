@@ -139,7 +139,7 @@ describe("bienvenida de primer arranque", () => {
     expect(within(dialog).getByText(/Sin proveedor hay transcripción, pero no acta ni chat/)).toBeInTheDocument();
     await next();
     expect(await within(dialog).findByRole("heading", { name: "Que empiece y pare sola" })).toBeInTheDocument();
-    expect(controls.state.settings.llm).toEqual({ providers: [], minutesProvider: null, chatProvider: null, namingProvider: null });
+    expect(controls.state.settings.llm).toEqual({ providers: [], minutesProvider: null, chatProvider: null, namingProvider: null, fallback: true });
   });
 
   it("IA: una elección a medias no atrapa, se puede seguir sin proveedor", async () => {
@@ -259,14 +259,14 @@ describe("bienvenida de primer arranque", () => {
     expect(within(summary).getByText("Sin proveedor de IA: habrá transcripción, pero no acta ni chat")).toBeInTheDocument();
     await next("Empezar a usar acta");
     await waitFor(() => expect(controls.state.settings.onboarding).toEqual({ completed: true }));
-    expect(controls.state.settings.llm).toEqual({ providers: [], minutesProvider: null, chatProvider: null, namingProvider: null });
+    expect(controls.state.settings.llm).toEqual({ providers: [], minutesProvider: null, chatProvider: null, namingProvider: null, fallback: true });
   });
 
   it("saltar la bienvenida no deja ningún proveedor ni nombre puestos", async () => {
     const { dialog, controls } = await firstRun();
     await userEvent.click(within(dialog).getByRole("button", { name: "Saltar" }));
     await waitFor(() => expect(controls.state.settings.onboarding).toEqual({ completed: true }));
-    expect(controls.state.settings.llm).toEqual({ providers: [], minutesProvider: null, chatProvider: null, namingProvider: null });
+    expect(controls.state.settings.llm).toEqual({ providers: [], minutesProvider: null, chatProvider: null, namingProvider: null, fallback: true });
     expect(controls.state.settings.user).toEqual({ displayName: "", aliases: [] });
     expect(controls.state.settings.transcription.language).toBe("auto");
   });

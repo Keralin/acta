@@ -139,6 +139,10 @@ pub struct LlmSettings {
     pub chat_provider: Option<ProviderId>,
     /// Proveedor para nombrar grupos.
     pub naming_provider: Option<ProviderId>,
+    /// Si el proveedor elegido falla (caído / tiempo agotado), probar con
+    /// otro de los activados. Un modelo local nunca cae a uno en la nube.
+    #[serde(default = "default_true")]
+    pub fallback: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,11 +254,21 @@ impl Default for TranscriptionSettings {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// De fábrica no hay NINGÚN proveedor: la bienvenida detecta lo que hay en
 /// este Mac (CLI instalados, Ollama, modelo integrado) y el usuario elige.
 impl Default for LlmSettings {
     fn default() -> Self {
-        Self { providers: Vec::new(), minutes_provider: None, chat_provider: None, naming_provider: None }
+        Self {
+            providers: Vec::new(),
+            minutes_provider: None,
+            chat_provider: None,
+            naming_provider: None,
+            fallback: true,
+        }
     }
 }
 
@@ -340,6 +354,17 @@ mod tests {
         assert!(old.transcription.llm_cleanup);
         let off: TranscriptionSettings = serde_json::from_str(r#"{"llmCleanup": false}"#).expect("json");
         assert!(!off.llm_cleanup);
+    }
+
+    /// El respaldo entre proveedores nace encendido; los ajustes guardados
+    /// antes de que existiera la clave también lo heredan encendido.
+    #[test]
+    fn llm_fallback_is_on_by_default_and_for_settings_saved_before_it_existed() {
+        assert!(Settings::default().llm.fallback);
+        let old: Settings = serde_json::from_str(STORED_BEFORE_NEUTRAL_DEFAULTS).expect("ajustes guardados");
+        assert!(old.llm.fallback);
+        let off: LlmSettings = serde_json::from_str(r#"{"fallback": false}"#).expect("json");
+        assert!(!off.fallback);
     }
 
     #[test]

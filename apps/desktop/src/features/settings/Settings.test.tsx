@@ -157,6 +157,18 @@ describe("SettingsContainer", () => {
     expect(within(section).getByText(/Variables de entorno/)).toBeInTheDocument();
   });
 
+  it("permite apagar el respaldo entre proveedores", async () => {
+    const { controls } = setup();
+    await goTo("Proveedores de IA");
+    const toggle = await screen.findByRole("checkbox", { name: "Si falla, probar con otro proveedor" });
+    expect(toggle).toBeChecked();
+    expect(controls.state.settings.llm.fallback).toBe(true);
+    await userEvent.click(toggle);
+    await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+    await waitFor(() => expect(controls.state.settings.llm.fallback).toBe(false));
+    expect(screen.getByText(/Si eliges un modelo local, el texto nunca pasa a uno en la nube/)).toBeInTheDocument();
+  });
+
   it("avisa si falta localizar el CLI", async () => {
     const mock = createMockApi();
     const k = mock.controls.state.settings.llm.providers[0]!.kind;

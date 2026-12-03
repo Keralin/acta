@@ -105,7 +105,15 @@ impl LlmProvider for CodexCliProvider {
         let out = run_supervised(cmd, Some(prompt.into_bytes()), self.timeout).await?;
         if !out.status.success() {
             let code = out.status.code().map_or("señal".to_string(), |c| c.to_string());
-            let detail = if out.stderr.is_empty() { tail(&out.stdout) } else { error_detail(&out.stderr) };
+            // JSON útil en stdout (misma forma que claude/cursor); si no, el
+            // `ERROR:` de stderr (sin el ruido de hooks); si no, el detalle común.
+            let detail = if let Some(msg) = useful_cli_json_error(&out.stdout) {
+                head(&msg, 600)
+            } else if !out.stderr.is_empty() {
+                error_detail(&out.stderr)
+            } else {
+                cli_failure_detail(&out.stdout, &out.stderr)
+            };
             return Err(PortError::Unavailable(format!("codex terminó con error (código {code}): {detail}")));
         }
         let text = match tokio::fs::read_to_string(&out_file).await {

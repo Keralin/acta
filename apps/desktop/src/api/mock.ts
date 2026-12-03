@@ -214,6 +214,7 @@ export function defaultSettings(): T.Settings {
       minutesProvider: "claude-cli",
       chatProvider: "claude-cli",
       namingProvider: "claude-cli",
+      fallback: true,
     },
     embeddings: { model: "intfloat/multilingual-e5-small" },
     // En los tests la bienvenida ya está vista; los suyos la reabren.
@@ -230,7 +231,7 @@ export function freshSettings(): T.Settings {
     ...s,
     user: { displayName: "", aliases: [] },
     transcription: { ...s.transcription, language: "auto" },
-    llm: { providers: [], minutesProvider: null, chatProvider: null, namingProvider: null },
+    llm: { providers: [], minutesProvider: null, chatProvider: null, namingProvider: null, fallback: true },
     onboarding: { completed: false },
   };
 }

@@ -119,8 +119,11 @@ pub(crate) mod testing {
             Self::with_results(replies.into_iter().map(|s| Ok(s.to_string())).collect())
         }
         pub fn with_results(replies: Vec<Result<String, PortError>>) -> Self {
+            Self::with_id("fake", replies)
+        }
+        pub fn with_id(id: impl Into<ProviderId>, replies: Vec<Result<String, PortError>>) -> Self {
             Self {
-                id: "fake".into(),
+                id: id.into(),
                 context_tokens: 100_000,
                 replies: Mutex::new(replies.into()),
                 requests: Mutex::new(vec![]),
