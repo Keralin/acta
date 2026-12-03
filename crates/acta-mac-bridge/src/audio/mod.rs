@@ -207,13 +207,13 @@ async fn rearm_capture(
 
 /// Lo que espera turno para salir por el stream, por delante del sidecar.
 #[derive(Debug)]
-enum Pending {
+pub enum Pending {
     Sidecar(SidecarMessage),
     Audio(AudioEvent),
 }
 
 /// Todo lo ya publicado por el sidecar y sin leer.
-fn published(rx: &mut broadcast::Receiver<SidecarMessage>) -> Vec<SidecarMessage> {
+pub fn published(rx: &mut broadcast::Receiver<SidecarMessage>) -> Vec<SidecarMessage> {
     let mut out = Vec::new();
     loop {
         match rx.try_recv() {
@@ -229,7 +229,7 @@ fn published(rx: &mut broadcast::Receiver<SidecarMessage>) -> Vec<SidecarMessage
 /// minuto y taparía el audio nuevo) y el de la nueva, DESPUÉS. Si la parada no
 /// llegó a contestar, en `after` puede quedar audio viejo: el nuevo empieza en
 /// el primer frame con `seq` 0.
-fn order_rearm(old: Vec<SidecarMessage>, after: Vec<SidecarMessage>, stopped: bool, restarted_at: UnixMs) -> Vec<Pending> {
+pub fn order_rearm(old: Vec<SidecarMessage>, after: Vec<SidecarMessage>, stopped: bool, restarted_at: UnixMs) -> Vec<Pending> {
     let is_first = |m: &SidecarMessage| matches!(m, SidecarMessage::Event(e) if matches!(&e.event, Event::AudioFrame(f) if f.seq == 0));
     let split = if stopped { 0 } else { after.iter().position(is_first).unwrap_or(after.len()) };
     let mut out: Vec<Pending> = old.into_iter().map(Pending::Sidecar).collect();

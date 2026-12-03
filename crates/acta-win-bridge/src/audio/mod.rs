@@ -7,6 +7,7 @@
 //!   emite `AudioEvent::Restarted` con el nuevo origen de `pts_us`.
 //! - Si el cliente se rinde: `TrackState::Failed` en ambas pistas y fin.
 
+use acta_mac_bridge::audio::{Pending, order_rearm, published};
 use acta_mac_bridge::client::{SidecarClient, SidecarMessage};
 use acta_mac_bridge::protocol::{
     AudioFrameEvent, CaptureRetargetArgs, CaptureStartArgs, CaptureStartResult, Command, MicArgs, SystemArgs,
@@ -18,12 +19,15 @@ use acta_core::time::UnixMs;
 use acta_core::{EventStream, PortError, PortResult};
 use async_trait::async_trait;
 use base64::Engine;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// Tope de la parada previa al rearmar. El sidecar cierra las pistas en 7 s como mucho.
+const REARM_STOP_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Avisa una vez si se dirige la captura mediante el puente de PID.
 static WARN_PID_BRIDGE: std::sync::Once = std::sync::Once::new();
@@ -66,6 +70,8 @@ struct State {
     paused: bool,
     /// Pide a la tarea que drene lo ya publicado y termine.
     drain: Option<oneshot::Sender<()>>,
+    /// Pide a la tarea del stream que rearme la captura (`AudioSource::rearm`).
+    rearm: Option<mpsc::Sender<oneshot::Sender<PortResult<UnixMs>>>>,
 }
 
 pub struct WinAudioSource {
@@ -205,6 +211,45 @@ async fn recapture(client: &SidecarClient, state: &Mutex<State>) -> PortResult<O
     Ok(Some(UnixMs(res.started_at_unix_ms)))
 }
 
+/// Rearma con el sidecar vivo: para lo que quedara a medias y repite el
+/// arranque (y la pausa). Si la parada falla o tarda se sigue igual. Deja en
+/// `pending` lo que el sidecar publicó mientras tanto, ya en orden (ver
+/// [`order_rearm`]), con el `Restarted` en su sitio.
+async fn rearm_capture(
+    client: &SidecarClient,
+    state: &Mutex<State>,
+    rx: &mut broadcast::Receiver<SidecarMessage>,
+    pending: &mut VecDeque<Pending>,
+) -> PortResult<UnixMs> {
+    let stopped = client.call(Command::CaptureStop, Some(REARM_STOP_TIMEOUT)).await;
+    if let Err(e) = &stopped {
+        tracing::debug!("rearm: capture.stop previo: {e}");
+    }
+    // Lo publicado antes de la respuesta a capture.stop es de la captura vieja.
+    let old = published(rx);
+    let restarted = recapture(client, state).await;
+    let after = published(rx);
+    if lock(state).args.is_none() {
+        // Se paró la grabación mientras se rearmaba: el micro no puede quedarse abierto.
+        pending.extend(old.into_iter().chain(after).map(Pending::Sidecar));
+        let _ = client.call(Command::CaptureStop, Some(REARM_STOP_TIMEOUT)).await;
+        return Err(PortError::Unavailable("la grabación se paró mientras se rearmaba".into()));
+    }
+    match restarted {
+        Ok(Some(restarted_at)) => {
+            pending.extend(order_rearm(old, after, stopped.is_ok(), restarted_at));
+            Ok(restarted_at)
+        }
+        other => {
+            pending.extend(old.into_iter().chain(after).map(Pending::Sidecar));
+            match other {
+                Err(e) => Err(e),
+                _ => Err(PortError::Unavailable("no hay una captura en curso que rearmar".into())),
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl AudioSource for WinAudioSource {
     async fn start(&self, request: CaptureRequest) -> PortResult<(CaptureStarted, EventStream<AudioEvent>)> {
@@ -226,20 +271,34 @@ impl AudioSource for WinAudioSource {
             .call_typed(Command::CaptureStart(args.clone()), Some(START_TIMEOUT))
             .await?;
         let (drain_tx, mut drain_rx) = oneshot::channel();
+        let (rearm_tx, mut rearm_rx) = mpsc::channel::<oneshot::Sender<PortResult<UnixMs>>>(1);
         *self.lock() = State {
             args: Some(args),
             paused: false,
             drain: Some(drain_tx),
+            rearm: Some(rearm_tx),
         };
         let client = self.client.clone();
         let state = self.state.clone();
         let (stream, handle) = spawn_stream(move |tx| async move {
+            let mut pending: VecDeque<Pending> = VecDeque::new();
             loop {
                 let msg = tokio::select! {
                     biased;
                     _ = &mut drain_rx => {
                         // Todo lo publicado antes de la respuesta a capture.stop
                         // ya está en el broadcast: se entrega y se termina.
+                        for p in pending {
+                            let ev = match p {
+                                Pending::Audio(ev) => Some(ev),
+                                Pending::Sidecar(SidecarMessage::Event(env)) => map_event(env.event),
+                                Pending::Sidecar(_) => None,
+                            };
+                            if let Some(ev) = ev
+                                && tx.send(ev).await.is_err() {
+                                    return;
+                                }
+                        }
                         while let Ok(SidecarMessage::Event(env)) = rx.try_recv() {
                             if let Some(ev) = map_event(env.event)
                                 && tx.send(ev).await.is_err() {
@@ -248,6 +307,21 @@ impl AudioSource for WinAudioSource {
                         }
                         return;
                     }
+                    Some(reply) = rearm_rx.recv() => {
+                        let restarted = rearm_capture(&client, &state, &mut rx, &mut pending).await;
+                        let _ = reply.send(restarted);
+                        continue;
+                    }
+                    () = std::future::ready(()), if !pending.is_empty() => match pending.pop_front() {
+                        Some(Pending::Sidecar(m)) => Ok(m),
+                        Some(Pending::Audio(ev)) => {
+                            if tx.send(ev).await.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                        None => continue,
+                    },
                     msg = rx.recv() => msg,
                 };
                 let ev = match msg {
@@ -320,6 +394,15 @@ impl AudioSource for WinAudioSource {
             Ok(_) | Err(PortError::Unavailable(_)) => Ok(()),
             Err(e) => Err(e),
         }
+    }
+
+    async fn rearm(&self) -> PortResult<UnixMs> {
+        let sender = self.lock().rearm.clone();
+        let gone = || PortError::Unavailable("no hay una captura en curso que rearmar".into());
+        let sender = sender.ok_or_else(gone)?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        sender.send(reply_tx).await.map_err(|_| gone())?;
+        reply_rx.await.map_err(|_| gone())?
     }
 
     async fn retarget(&self, system: SystemTarget) -> PortResult<()> {
@@ -484,6 +567,56 @@ exit 0
     /// se mandan al sidecar son los RESUELTOS (objetivo → puente), igual que
     /// en `start`. La muerte del sidecar provoca la recaptura que delata el
     /// estado guardado.
+    /// Rearmar: para, arranca con los mismos argumentos y avisa con `Restarted`.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn rearm_stops_and_starts_again_on_the_same_stream() {
+        let dir = tempfile_dir("rearm");
+        let client = SidecarClient::start(fake_sidecar(&dir.0)).await.unwrap();
+        let source = WinAudioSource::with_system_pids(client.clone(), vec![]);
+        let (_, mut stream) = source
+            .start(CaptureRequest {
+                meeting_id: MeetingId::from_u128(7),
+                format: AudioFormat::WORKING,
+                frame_ms: 100,
+                mic: MicTarget { enabled: true, device_uid: None },
+                system: SystemTarget { enabled: true, pids: vec![1], bundle_ids: vec![] },
+            })
+            .await
+            .unwrap();
+        assert_eq!(source.rearm().await.unwrap(), UnixMs(1_700_000_000_000));
+        let ev = tokio::time::timeout(Duration::from_secs(5), stream.next()).await.unwrap().unwrap();
+        assert_eq!(ev, AudioEvent::Restarted { restarted_at: UnixMs(1_700_000_000_000) });
+        let sent = std::fs::read_to_string(dir.0.join("requests")).unwrap();
+        let cmds: Vec<&str> = sent
+            .lines()
+            .filter_map(|l| ["capture.start", "capture.stop"].into_iter().find(|c| l.contains(&format!("\"{c}\""))))
+            .collect();
+        assert_eq!(cmds, ["capture.start", "capture.stop", "capture.start"]);
+        source.stop().await.unwrap();
+        assert!(source.rearm().await.is_err(), "sin captura no hay nada que rearmar");
+        client.shutdown().await.unwrap();
+    }
+
+    /// Carpeta temporal que se borra sola aunque falle el test.
+    #[cfg(windows)]
+    struct TempDir(std::path::PathBuf);
+
+    #[cfg(windows)]
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(windows)]
+    fn tempfile_dir(name: &str) -> TempDir {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("acta-win-bridge-{name}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     async fn failed_retarget_keeps_the_stored_args_and_resolves_pids_like_start() {
