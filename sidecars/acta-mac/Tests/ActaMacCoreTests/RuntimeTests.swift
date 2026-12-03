@@ -213,3 +213,20 @@ private func dispatcher(_ lines: Lines) -> Dispatcher {
     #expect(!DiarMapping.isNoSpeech(OfflineDiarizationError.processingFailed("x")))
     #expect(!DiarMapping.isNoSpeech(CancellationError()))
 }
+
+// MARK: - Log
+
+@Test func loggingToAClosedPipeDoesNotCrash() throws {
+    signal(SIGPIPE, SIG_IGN)
+    let pipe = Pipe()
+    try pipe.fileHandleForReading.close()
+    Log.line("INFO", "stdin closed; exiting", to: pipe.fileHandleForWriting)
+}
+
+@Test func logWritesOneLine() throws {
+    let pipe = Pipe()
+    Log.line("WARN", "hola", to: pipe.fileHandleForWriting)
+    try pipe.fileHandleForWriting.close()
+    let text = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    #expect(text == "[acta-mac] WARN hola\n")
+}
