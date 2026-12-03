@@ -33,6 +33,13 @@ function setup(initial: SessionSnapshot, mount = true) {
   return mock;
 }
 
+/** Adelanta el reloj. El intervalo lo crea un efecto posterior al pintado: sin vaciar
+ * antes los efectos, a veces se adelantaba cuando aún no existía. */
+async function advance(ms: number) {
+  await act(async () => {});
+  act(() => vi.advanceTimersByTime(ms));
+}
+
 beforeEach(() => vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] }));
 afterEach(() => vi.useRealTimers());
 
@@ -78,10 +85,7 @@ describe("Overlay", () => {
   it("el temporizador avanza con el reloj", async () => {
     setup(snap(recording(), { elapsedMs: 0 }));
     await screen.findByText("00:00");
-    // El intervalo lo crea un efecto posterior al pintado: sin vaciarlo, a veces se
-    // adelanta el reloj antes de que exista.
-    await act(async () => {});
-    act(() => vi.advanceTimersByTime(3000));
+    await advance(3000);
     expect(screen.getByText("00:03")).toBeInTheDocument();
   });
 
@@ -105,7 +109,7 @@ describe("Overlay", () => {
     const box = await screen.findByRole("group", { name: "La llamada ha terminado" });
     expect(within(box).getByText(/La llamada ha terminado — ¿Parar\?/)).toBeInTheDocument();
     expect(within(box).getByText(/parará solo en 02:00/)).toBeInTheDocument();
-    act(() => vi.advanceTimersByTime(10_000));
+    await advance(10_000);
     expect(within(box).getByText(/parará solo en 01:50/)).toBeInTheDocument();
     const spy = vi.spyOn(api, "promptAnswer");
     await userEvent.click(within(box).getByRole("button", { name: "Seguir grabando" }), { advanceTimers: vi.advanceTimersByTime });
