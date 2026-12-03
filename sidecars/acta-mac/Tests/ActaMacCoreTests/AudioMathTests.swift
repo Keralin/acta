@@ -178,6 +178,14 @@ private func feed(_ e: inout RateEstimator, rate: Double, seconds: Double, fromU
     #expect(e.assumed == 24_000)
 }
 
+@Test func `rate estimator corrects bluetooth headphones playing at 44_1 kHz`() {
+    // Cascos Bluetooth solo como salida: el agregado del tap anuncia 48 kHz
+    // y entrega 44,1 kHz, un 8 % menos.
+    var e = RateEstimator(assumed: 48_000)
+    #expect(feed(&e, rate: 44_100, seconds: 5) == [44_100])
+    #expect(e.assumed == 44_100)
+}
+
 @Test func `rate estimator stays quiet when the announced rate is right`() {
     for rate in [16_000.0, 24_000, 44_100, 48_000] {
         var e = RateEstimator(assumed: rate)
