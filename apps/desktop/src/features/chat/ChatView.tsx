@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Check, Copy, Quote, RotateCw, Sparkles, Square, TriangleAlert } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { AvailableProvider, ChatMessage, Citation } from "../../api";
 import { Markdown, citationLabel } from "../../shared/Markdown";
 import { useStickToBottom } from "../../shared/useStickToBottom";
@@ -38,6 +38,8 @@ interface Props {
   onCitation(c: Citation): void;
   /** Las respuestas del directo citan minutos `[mm:ss]`: con esto son botones. */
   onTime?(ms: number): void;
+  /** Botones junto al modelo: chat nuevo y chats anteriores. */
+  tools?: ReactNode;
 }
 
 function Mark({ pulse }: { pulse?: boolean }) {
@@ -95,6 +97,7 @@ export function ChatView({
   onRetry,
   onCitation,
   onTime,
+  tools,
 }: Props) {
   const [text, setText] = useState("");
   const log = useRef<HTMLDivElement>(null);
@@ -240,6 +243,7 @@ export function ChatView({
           />
           <div className="composer-bar">
             {model && onPickModel && loadProviders ? <ModelPicker model={model} onPick={onPickModel} loadProviders={loadProviders} /> : null}
+            {tools}
             <span className="spacer" />
             <span className="composer-hint" aria-hidden>
               <span className="kbd">↩</span> enviar

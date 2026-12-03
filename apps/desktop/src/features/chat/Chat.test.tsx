@@ -45,6 +45,61 @@ describe("ChatView", () => {
 
 describe("ChatContainer", () => {
   const scope: ChatScope = { kind: "meeting", meetingId: "m1" };
+  const ask = async (text: string) => {
+    await userEvent.type(await screen.findByRole("textbox", { name: "Pregunta" }), text);
+    await userEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Enviar" })).toBeInTheDocument());
+  };
+
+  it("«Chat nuevo» empieza otro sin perder el anterior, y se puede volver a él", async () => {
+    const { api, controls } = createMockApi();
+    render(
+      <ApiProvider api={api}>
+        <ChatContainer scope={scope} onCitation={() => {}} />
+      </ApiProvider>,
+    );
+    await screen.findByRole("textbox", { name: "Pregunta" });
+    expect(screen.queryByRole("button", { name: "Chat nuevo" })).not.toBeInTheDocument();
+    await ask("Primera pregunta");
+    await userEvent.click(screen.getByRole("button", { name: "Chat nuevo" }));
+    expect(screen.queryByText("Primera pregunta")).not.toBeInTheDocument();
+    expect(controls.state.threads).toHaveLength(1);
+    await ask("Segunda pregunta");
+    expect(controls.state.threads).toHaveLength(2);
+    expect(controls.state.messages.filter((m) => m.threadId === controls.state.threads[1]!.id && m.role === "user").map((m) => m.content)).toEqual(["Segunda pregunta"]);
+    await userEvent.click(await screen.findByRole("button", { name: "Anteriores" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /Primera pregunta/ }));
+    expect(await screen.findByText("Primera pregunta")).toBeInTheDocument();
+    expect(screen.queryByText("Segunda pregunta")).not.toBeInTheDocument();
+  });
+
+  it("una respuesta que llega tarde no se cuela en el chat nuevo", async () => {
+    const { api } = createMockApi();
+    const real = api.chatSend.bind(api);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    render(
+      <ApiProvider api={api}>
+        <ChatContainer scope={scope} onCitation={() => {}} />
+      </ApiProvider>,
+    );
+    await ask("Una");
+    api.chatSend = async (...args) => {
+      await gate;
+      return real(...args);
+    };
+    await userEvent.type(screen.getByRole("textbox", { name: "Pregunta" }), "Tardía");
+    await userEvent.click(screen.getByRole("button", { name: "Enviar" }));
+    await userEvent.click(screen.getByRole("button", { name: "Chat nuevo" }));
+    await act(async () => {
+      release();
+      await gate;
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Anteriores" })).toBeInTheDocument());
+    expect(screen.queryByText("Tardía")).not.toBeInTheDocument();
+    expect(screen.queryByText("Respuesta simulada.")).not.toBeInTheDocument();
+  });
 
   it("crea el hilo al enviar y muestra la respuesta", async () => {
     const { api, controls } = createMockApi();
