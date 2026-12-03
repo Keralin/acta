@@ -61,6 +61,7 @@ Many meeting-minutes tools send your audio to some other company's cloud. acta d
 | Transcription and speaker separation | **No.** Both run locally. |
 | Transcript text (to write the minutes and for chat) | **It depends on the provider.** With a local model (built-in model, Ollama, LM Studio) it doesn't leave. With Anthropic, OpenAI, OpenRouter or another cloud service, the text is sent to that service. |
 | Model downloads | Yes, the first time (speech models, search models and the built-in local model, if you use it). After that, transcription works offline. |
+| New-version check | Only GitHub’s public latest release tag (`/releases/latest`), once a day. Nothing from your meetings is sent; GitHub sees your IP and acta’s version. Turn it off in About → “Notify me when there’s a new version”. |
 
 ## Installation
 

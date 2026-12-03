@@ -53,6 +53,8 @@ export interface MockState {
   apps: T.InstalledApp[];
   /** Si el «sistema» abriría acta al iniciar sesión. */
   launchAtLogin: boolean;
+  /** Último resultado de la consulta de versión. */
+  update: T.UpdateStatus;
 }
 
 /** Minúsculas y sin diacríticos, con el índice UTF-16 original de cada unidad. */
@@ -221,6 +223,7 @@ export function defaultSettings(): T.Settings {
     onboarding: { completed: true },
     cleanup: { enabled: true, minAgeDays: 90, snoozedUntil: null },
     titles: { calendar: false },
+    updates: { check: true, dismissedVersion: null },
   };
 }
 
@@ -384,6 +387,7 @@ export function createMockApi(seed: Partial<MockState> = {}): { api: ActaApi; co
     chatLlm: [],
     liveLlm: [],
     systemProfile: { fullName: "Álex Romero", preferredLanguages: ["es-ES", "en-GB"], meetingLanguage: "es" },
+    update: { kind: "unknown", current: "0.1.0-mock", available: null, checkedAt: null },
     apps: [
       { bundleId: "com.microsoft.teams2", name: "Microsoft Teams", path: "/Applications/Microsoft Teams.app", running: true, iconPath: null },
       { bundleId: "com.apple.Safari", name: "Safari", path: "/Applications/Safari.app", running: false, iconPath: null },
@@ -865,7 +869,29 @@ export function createMockApi(seed: Partial<MockState> = {}): { api: ActaApi; co
       return state.snapshot.warnings;
     },
     async appInfo() {
-      return { version: "0.1.0-mock", dataDir: "/tmp/acta", sidecarVersion: null, macosVersion: null };
+      return { version: "0.1.0-mock", dataDir: "/tmp/acta", sidecarVersion: null, macosVersion: null, homebrew: true };
+    },
+    async updateStatus() {
+      return structuredClone(state.update);
+    },
+    async updateCheck() {
+      // Manual: siempre pregunta (el apagado solo corta el aviso automático).
+      if (state.update.kind === "error") {
+        state.update = { ...state.update, checkedAt: now() };
+        return structuredClone(state.update);
+      }
+      const info = state.update.available ?? {
+        version: "0.1.4",
+        url: "https://github.com/edunavajas/acta/releases/tag/v0.1.4",
+        notes: "Mejoras y correcciones.",
+      };
+      if (state.settings.updates.dismissedVersion === info.version) {
+        state.update = { kind: "upToDate", current: "0.1.0-mock", available: null, checkedAt: now() };
+      } else {
+        state.update = { kind: "available", current: "0.1.0-mock", available: info, checkedAt: now() };
+        emit("update:available", info);
+      }
+      return structuredClone(state.update);
     },
 
     async openExternalUrl(url) {

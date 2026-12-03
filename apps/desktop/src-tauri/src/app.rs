@@ -70,6 +70,8 @@ pub struct AppCore {
     pub cancels: Cancels,
     /// Transcripción en vivo de cada grabación (de esta ejecución).
     pub live_sessions: acta_audio::supervisor::LiveSessions,
+    /// Consulta a GitHub Releases (versión nueva).
+    pub updates: Arc<crate::updates::UpdateHub>,
 }
 
 pub struct CoreDeps {
@@ -156,6 +158,7 @@ impl AppCore {
             llm_overrides,
             cancels: Arc::default(),
             live_sessions,
+            updates: Arc::new(crate::updates::UpdateHub::new(env!("CARGO_PKG_VERSION"))),
         })
     }
 
@@ -1257,7 +1260,23 @@ impl AppCore {
             data_dir: self.layout.root().to_string_lossy().into_owned(),
             sidecar_version: self.native.sidecar_version.clone(),
             macos_version: self.native.macos_version.clone(),
+            homebrew: crate::updates::installed_via_homebrew(),
         }
+    }
+
+    pub fn update_status(&self) -> UpdateStatus {
+        self.updates.status()
+    }
+
+    /// Consulta ahora (botón «Buscar ahora»). Tampoco consulta mientras grabas.
+    pub async fn update_check(&self) -> PortResult<UpdateStatus> {
+        if let Ok(snap) = self.session_get_state().await
+            && crate::updates::is_recording(&snap.state)
+        {
+            return Ok(self.updates.status());
+        }
+        // A mano se contesta la verdad aunque antes se pulsara «Más tarde».
+        Ok(self.updates.check_and_store(self.clock.as_ref(), None, self.emitter.as_ref()).await)
     }
 
     /// Cierre ordenado: para la grabación (se procesará al volver) y el sidecar.
