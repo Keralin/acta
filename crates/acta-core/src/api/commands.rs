@@ -42,7 +42,7 @@
 //! | `settings_update` | `{ settings }` | `Settings` |
 //! | `llm_provider_test` | `{ providerId }` | `ProviderTestResult` |
 //! | `llm_cli_detect` | — | `CliDetection` |
-//! | `llm_list_cli_models` | `{ kind, binaryPath, extraEnv }` | `string[]` (`claudeCli` aliases / `codex debug models` / `cursor-agent models`) |
+//! | `llm_list_cli_models` | `{ kind, binaryPath, extraEnv }` | `string[]` (`claudeCli` aliases / `codex debug models` / `cursor-agent models` / `opencode models`) |
 //! | `secret_set` | `{ providerId, value }` | `SecretRef` (Llavero; nunca se guarda en SQLite) |
 //! | `secret_delete` | `{ providerId }` | `null` |
 //! | `local_llm_status` | — | `LocalLlmStatus` (hardware, runtime, niveles y recomendación) |
@@ -199,6 +199,9 @@ pub struct CliDetection {
     /// `cursor-agent` (Cursor CLI).
     #[serde(default)]
     pub cursor: Option<String>,
+    /// `opencode` (OpenCode CLI).
+    #[serde(default)]
+    pub opencode: Option<String>,
     /// Variables que fija el alias de `claude` (p. ej. `CLAUDE_CONFIG_DIR`),
     /// con `$HOME` ya expandido. Van a `ProviderKind::ClaudeCli.extra_env`.
     #[serde(default)]
@@ -207,6 +210,11 @@ pub struct CliDetection {
     pub codex_env: BTreeMap<String, String>,
     #[serde(default)]
     pub cursor_env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub opencode_env: BTreeMap<String, String>,
+    /// Modelo por defecto o reciente detectado en la configuración/estado de OpenCode.
+    #[serde(default)]
+    pub opencode_model: Option<String>,
 }
 
 /// Micrófono disponible. `uid` es lo que se guarda en

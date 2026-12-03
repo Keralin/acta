@@ -4,7 +4,7 @@ import { defaultSettings, freshSettings } from "../../api/mock";
 import { aiProblem, applyAi, initialAi, secretIdFor, type AiState } from "./aiChoice";
 
 const llm = () => defaultSettings().llm;
-const cli = (over: Partial<CliDetection> = {}): CliDetection => ({ claude: "/opt/homebrew/bin/claude", codex: null, cursor: null, claudeEnv: {}, codexEnv: {}, cursorEnv: {}, ...over });
+const cli = (over: Partial<CliDetection> = {}): CliDetection => ({ claude: "/opt/homebrew/bin/claude", codex: null, cursor: null, opencode: null, claudeEnv: {}, codexEnv: {}, cursorEnv: {}, opencodeEnv: {}, ...over });
 const ai = (over: Partial<AiState>): AiState => ({ ...initialAi(llm()), ...over });
 
 describe("elección de IA en la bienvenida", () => {
@@ -44,6 +44,13 @@ describe("elección de IA en la bienvenida", () => {
     expect(out.minutesProvider).toBe("cursor-cli");
   });
 
+  it("OpenCode: lo añade si no estaba y asigna las tareas", () => {
+    const out = applyAi(llm(), ai({ choice: "openCode" }), cli({ opencode: "/x/opencode", opencodeModel: "github-copilot/gemini-4-neon" }));
+    expect(out.providers.map((p) => p.id)).toEqual(["claude-cli", "opencode-cli"]);
+    expect(out.providers[1]!.kind).toMatchObject({ type: "opencodeCli", binaryPath: "/x/opencode", model: "github-copilot/gemini-4-neon" });
+    expect(out.minutesProvider).toBe("opencode-cli");
+  });
+
   it("modelo local: el servidor y el modelo elegidos", () => {
     const out = applyAi(llm(), ai({ choice: "local", local: { kind: "lmStudio", model: "google/gemma-3-12b", baseUrl: "http://127.0.0.1:1234/v1" } }), null);
     expect(out.providers[1]).toMatchObject({ id: "lmstudio", enabled: true, kind: { baseUrl: "http://127.0.0.1:1234/v1", model: "google/gemma-3-12b", apiKey: null } });
@@ -78,6 +85,7 @@ describe("elección de IA en la bienvenida", () => {
     expect(aiProblem(ai({ choice: "claudeCode" }), cli({ claude: null }), false)).toMatch(/Claude Code no está instalado/);
     expect(aiProblem(ai({ choice: "codex" }), cli(), false)).toMatch(/Codex no está instalado/);
     expect(aiProblem(ai({ choice: "cursor" }), cli(), false)).toMatch(/Cursor Agent no está instalado/);
+    expect(aiProblem(ai({ choice: "openCode" }), cli(), false)).toMatch(/OpenCode no está instalado/);
     expect(aiProblem(ai({ choice: "local" }), null, false)).toMatch(/Elige un modelo/);
     expect(aiProblem(ai({ choice: "nan" }), null, false)).toMatch(/Guarda la clave/);
     expect(aiProblem(ai({ choice: "nan", nan: { apiKey: { service: "a", account: "b" }, model: "gemma4" } }), null, false)).toBeNull();

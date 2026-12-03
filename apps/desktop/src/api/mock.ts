@@ -90,6 +90,7 @@ const CLI_MODELS: Partial<Record<T.ProviderKind["type"], string[]>> = {
   claudeCli: ["sonnet", "opus", "haiku", "fable"],
   codexCli: ["gpt-6.2-sol"],
   cursorCli: ["auto"],
+  opencodeCli: ["github-copilot/gemini-4-neon", "opencode/gpt-5-nano"],
 };
 
 const GIB = 1024 ** 3;
@@ -762,7 +763,7 @@ export function createMockApi(seed: Partial<MockState> = {}): { api: ActaApi; co
       return structuredClone(state.apps);
     },
     async llmCliDetect() {
-      return { claude: "/opt/homebrew/bin/claude", codex: null, cursor: null, claudeEnv: {}, codexEnv: {}, cursorEnv: {} };
+      return { claude: "/opt/homebrew/bin/claude", codex: null, cursor: null, opencode: null, claudeEnv: {}, codexEnv: {}, cursorEnv: {}, opencodeEnv: {}, opencodeModel: null };
     },
     async llmListModels(baseUrl) {
       const key = baseUrl.trim().replace(/\/+$/, "");

@@ -221,7 +221,7 @@ export interface ActaApi {
   llmCliDetect(): Promise<T.CliDetection>;
   /** Modelos de texto de un servidor compatible con OpenAI. Con `providerId`, usa su clave del Llavero. */
   llmListModels(baseUrl: string, providerId?: T.ProviderId | null): Promise<string[]>;
-  /** Modelos de un CLI (`claudeCli` / `codexCli` / `cursorCli`). */
+  /** Modelos de un CLI (`claudeCli` / `codexCli` / `cursorCli` / `opencodeCli`). */
   llmListCliModels(kind: T.ProviderKind["type"], binaryPath: string, extraEnv: Record<string, string>): Promise<string[]>;
   /** Ollama y LM Studio en sus puertos por defecto. Que no estén no es un error. */
   llmDetectLocal(): Promise<T.LocalDetection>;
