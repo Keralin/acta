@@ -6,7 +6,7 @@
 //! con huellas o, con prioridad, con Active/Roster de Teams. Nunca bloquea
 //! el audio ni el ASR: si va lenta dobla el intervalo; 3 fallos → se apaga.
 
-use crate::live::{LiveSession, LiveUpdate, dbfs, write_wav};
+use crate::live::{LiveSession, LiveUpdate, dbfs, write_temp_wav};
 use crate::vectors_math::{cosine, normalize};
 use acta_core::api::{LIVE_SPEAKER_OTHERS, LiveSegment, LiveTranscript};
 use acta_core::detection::SpeakerSignal;
@@ -507,7 +507,7 @@ async fn step_diarize_inner(
     }
     let wav = layout.live_diarize_wav(session.meeting_id);
     let _temp = TempFiles(wav.clone());
-    write_wav(&wav, cfg.rate, &samples)?;
+    write_temp_wav(&wav, cfg.rate, samples).await?;
     let result = diarizer.diarize(&wav, DiarizeOptions::default(), None).await?;
     let offset_ms = start_sample * 1_000 / rate;
 

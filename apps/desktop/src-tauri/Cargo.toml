@@ -45,6 +45,10 @@ libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 fs4 = { workspace = true }
+acta-win-bridge = { workspace = true }
+# El cliente del sidecar (lanzamiento y supervisión) vive en acta-mac-bridge y compila
+# en Windows: lo consume la rama `cfg(windows)` de `native.rs`.
+acta-mac-bridge = { workspace = true }
 
 # Solo macOS: adaptadores nativos y la pastilla como NSPanel.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -53,6 +57,10 @@ tauri-nspanel = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[target.'cfg(windows)'.dev-dependencies]
+# La aceptación de audio de Windows lee los WAV con hound (como acta-audio).
+hound = { workspace = true }
 
 # Lints propios (no workspace): las macros de Tauri/nspanel generan código con unsafe.
 [lints.clippy]

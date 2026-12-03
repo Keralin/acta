@@ -167,7 +167,9 @@ All of these are in Spanish.
 
 ## Status
 
-Version **0.1.0**, under development. macOS only for now; Windows is planned for later.
+Version **0.1.0**, under development. The distributed app is for macOS. Windows audio support is experimental.
+
+On Windows, manual recording captures the microphone and everything played through the default output as two separate tracks. A single PID captures that process and its children. With multiple PIDs, the sidecar logs that it is capturing the full default output mix. Meeting detection, transcription, speaker diarization, screenshots, permission management, automatic names, and an installer are still pending. For development, place `acta-win.exe` next to the app or set its path with `ACTA_WIN_SIDECAR`. Recording still needs to be verified on Windows with real audio devices.
 
 ## License
 

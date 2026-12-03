@@ -10,7 +10,7 @@ acta es un grabador de reuniones local para Mac. Está hecho en Rust con arquite
 | Esquema de la base de datos | `crates/acta-store/migrations/*.sql` |
 | Esquemas del LLM | `crates/acta-llm/schemas/*.json`, prompts en `crates/acta-llm/prompts/` |
 
-> Windows llegará DESPUÉS. Los puertos están pensados para que se le pueda añadir un adaptador (ver tabla §2), pero **no se escribe nada de Windows ahora**.
+> Windows tiene soporte de audio experimental. El alcance y la prueba pendiente con hardware se detallan en §2.
 
 ---
 
@@ -41,7 +41,9 @@ acta/
 │  ├─ acta-audio/       writer de segmentos, recuperación, concat, watchdog, supervisor, pipeline
 │  ├─ acta-store/       SQLite + FTS5 + sqlite-vec, repos, búsqueda híbrida, embeddings, clustering
 │  ├─ acta-llm/         proveedores LLM, prompts, acta, chat, nombres de grupo, momentos clave
-│  └─ acta-mac-bridge/  cliente del sidecar + adaptadores macOS de los puertos
+│  ├─ acta-mac-bridge/  cliente del sidecar + adaptadores macOS de los puertos
+│  └─ acta-win-bridge/  adaptador de audio Windows sobre el mismo cliente
+├─ sidecars/acta-win/   captura WASAPI (Rust)
 ├─ sidecars/acta-mac/   paquete Swift (process tap, mic, AX, ScreenCaptureKit, FluidAudio)
 └─ apps/desktop/        Tauri v2: src/ (React+TS) y src-tauri/ (composición)
 ```
@@ -67,17 +69,23 @@ Funcionalidades de `acta-core/src/`:
 
 Adaptador de cada puerto:
 
-| Puerto | macOS (ahora) | Windows (después, NO ahora) |
+| Puerto | macOS (ahora) | Windows (port en curso) |
 |---|---|---|
-| `AudioSource` | `acta-mac-bridge::audio` (process tap + mic en Swift) | cpal + WASAPI process loopback |
-| `MeetingDetector` | `acta-mac-bridge::detection` | CapabilityAccessManager + UI Automation |
-| `SpeakerNameSource` | `acta-mac-bridge::speakers` (AX Teams) | UI Automation |
-| `ScreenCapturer` | `acta-mac-bridge::screen` (ScreenCaptureKit) | Windows.Graphics.Capture |
-| `Transcriber`, `Diarizer`, `LiveTranscriber` | `acta-mac-bridge::transcription` (FluidAudio) | whisper-rs / ONNX |
-| `PermissionsProbe` | `acta-mac-bridge::permissions` | — |
+| `AudioSource` | `acta-mac-bridge::audio` (process tap + mic en Swift) | `acta-win-bridge::audio` + sidecar `acta-win` (micrófono y loopback WASAPI) |
+| `MeetingDetector` | `acta-mac-bridge::detection` | Sin adaptador |
+| `SpeakerNameSource` | `acta-mac-bridge::speakers` (AX Teams) | Sin adaptador |
+| `ScreenCapturer` | `acta-mac-bridge::screen` (ScreenCaptureKit) | Sin adaptador |
+| `Transcriber`, `Diarizer`, `LiveTranscriber` | `acta-mac-bridge::transcription` (FluidAudio) | Sin adaptador |
+| `PermissionsProbe` | `acta-mac-bridge::permissions` | Sin adaptador |
 | Stores, `Embedder`, `Retriever` | `acta-store` | igual |
 | `LlmProvider` y compañía | `acta-llm` | igual |
 | `ProcessingPipeline` | `acta-audio::processing::DefaultPipeline` | igual |
+
+### Audio experimental en Windows
+
+Al grabar manualmente, se abren el micrófono predeterminado y el loopback WASAPI compartido de la salida predeterminada. Se graba en dos pistas. Con un PID se captura su árbol de procesos. Con varios PID se graba la mezcla de la salida predeterminada, incluidos otros programas que suenen por ella, y se avisa en `acta-win.log`. El loopback admite formatos de mezcla PCM de 16 bits y flotante de 32 bits. Si falla la pista de sistema, se emite `audio.track_state` con `failed` y el micrófono puede seguir grabando.
+
+El sidecar reutiliza `hello`, `capture.start`, `capture.pause`, `capture.resume`, `capture.stop` y `shutdown` del protocolo v1. Quedan pendientes el cambio de objetivo en marcha, la selección de dispositivos, la detección de reuniones, la transcripción, la separación de voces, las capturas de pantalla, la gestión de permisos, los nombres automáticos y el instalador. Para desarrollo, coloca `acta-win.exe` junto a la app o indica su ruta con `ACTA_WIN_SIDECAR`. La prueba de captura real requiere un equipo Windows con micrófono y salida de audio.
 
 ### Dos relojes (no se mezclan)
 
@@ -153,7 +161,7 @@ Recuperación de `trackStalled`: si una pista sigue parada, el supervisor llama 
 |---|---|
 | stdin (Rust → sidecar) | Una línea JSON por comando: `{"id":7,"cmd":"capture.start","args":{…}}`. Los comandos sin argumentos van **sin** `args`. |
 | stdout (sidecar → Rust) | Respuesta: `{"type":"response","id":7,"ok":true,"result":{…}}` o `{"type":"response","id":7,"ok":false,"error":{"code":"…","message":"…"}}`. Evento: `{"type":"event","ts":<unix ms>,"event":"<nombre>","data":{…}}`. |
-| stderr | Logs del sidecar en texto libre. Rust los vuelca a `logs/acta-mac.log`. Nunca lleva protocolo. |
+| stderr | Logs del sidecar en texto libre. Rust los vuelca a `logs/acta-mac.log` o `logs/acta-win.log` según la plataforma. Nunca lleva protocolo. |
 
 - Claves en snake_case. En Swift se usa `.convertToSnakeCase`, así que las propiedades se escriben `bundleIds`, **no** `bundleIDs`.
 - Cada línea ocupa como máximo 1 MiB. Las respuestas pueden llegar **desordenadas** porque cada comando corre en su propia tarea, así que se emparejan por `id`.
