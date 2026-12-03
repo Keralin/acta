@@ -1,6 +1,6 @@
 import { Bot, Camera, Download, Info, Radar, ShieldCheck, SlidersHorizontal, Timer } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import type { AppInfo, CliDetection, ModelDownload, ModelStatus, ProviderTestResult, Settings, VoiceprintSummary } from "../../api";
+import type { AppInfo, AudioInput, CliDetection, ModelDownload, ModelStatus, ProviderTestResult, Settings, VoiceprintSummary } from "../../api";
 import { useApi, useApiEvent } from "../../app/ApiContext";
 import { Button, errorMessage } from "../../shared/ui/ui";
 import { AboutSection } from "./AboutSection";
@@ -45,6 +45,7 @@ export function SettingsContainer({ onReplayOnboarding }: { onReplayOnboarding?:
   const [permissionsError, setPermissionsError] = useState<string | null>(null);
   const [detecting, setDetecting] = useState<DetectState>(null);
   const apps = useInstalledApps(section === "detection");
+  const [inputs, setInputs] = useState<AudioInput[]>([]);
 
   const loadSettings = useCallback(() => {
     setLoadError(null);
@@ -82,6 +83,15 @@ export function SettingsContainer({ onReplayOnboarding }: { onReplayOnboarding?:
     // Si falla, «Acerca de» dice que no está disponible en vez de quedarse esperando.
     api.appInfo().then(setInfo, () => setInfo(null));
   }, [api, loadSettings, loadVoiceprints, loadModels]);
+
+  // Cada vez que se abre Grabación: los micros van y vienen (cascos, USB).
+  useEffect(() => {
+    if (section !== "recording") return;
+    api.audioInputsList().then(
+      (list) => setInputs([...list]),
+      () => setInputs([]),
+    );
+  }, [api, section]);
 
   // «Cambios guardados» se retira solo.
   useEffect(() => {
@@ -217,7 +227,7 @@ export function SettingsContainer({ onReplayOnboarding }: { onReplayOnboarding?:
             />
           ) : null}
           {section === "recording" ? (
-            <RecordingSection autoStop={draft.autoStop} recording={draft.recording} onAutoStop={(autoStop) => setDraft({ ...draft, autoStop })} onRecording={(recording) => setDraft({ ...draft, recording })} />
+            <RecordingSection autoStop={draft.autoStop} recording={draft.recording} inputs={inputs} onAutoStop={(autoStop) => setDraft({ ...draft, autoStop })} onRecording={(recording) => setDraft({ ...draft, recording })} />
           ) : null}
           {section === "detection" ? <DetectionSection value={draft.detection} apps={apps} onChange={(detection) => setDraft({ ...draft, detection })} /> : null}
           {section === "screen" ? <ScreenSection value={draft.screen} onChange={(screen) => setDraft({ ...draft, screen })} /> : null}
