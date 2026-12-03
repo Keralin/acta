@@ -39,7 +39,9 @@
 .live-jump { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 14px; border: 0; border-radius: var(--r-capsule); font-size: var(--t-small); font-weight: 550; color: var(--fg); transition: opacity var(--d-fast) ease, transform var(--d-base) var(--ease-out); }
 @starting-style { .live-jump { opacity: 0; transform: translateX(-50%) translateY(6px); } }
 .live-jump:active { transform: translateX(-50%) scale(0.97); }
-.live-chat { overflow-y: auto; padding: 0 2px 2px; }
+.live-side { gap: 14px; }
+.live-note { flex: none; margin-top: 0; }
+.live-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; padding: 0 2px 2px; }
 .live-chat .chat { flex: 1; min-height: 100%; }
 .live-chat .composer-dock { bottom: 2px; }
 .cite-time { min-width: 0; padding: 0 6px; font-variant-numeric: tabular-nums; }

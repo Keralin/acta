@@ -17,12 +17,14 @@ interface Props {
   livePreview: boolean;
   /** Segmento señalado por una cita. */
   flashId: string | null;
+  /** La «Nota para mí» de esta reunión. */
+  note: ReactNode;
   /** El chat «Pregunta sobre la reunión». */
   chat: ReactNode;
 }
 
 /** Vista «En directo»: lo que se va diciendo, un buscador y un chat. Tranquila: nada se mueve si no hace falta y no pide el foco. */
-export function LiveView({ segments, elapsedMs, paused, app, livePreview, flashId, chat }: Props) {
+export function LiveView({ segments, elapsedMs, paused, app, livePreview, flashId, note, chat }: Props) {
   const lines = useMemo(() => segments.map((s) => ({ id: s.id, text: s.text, at: s.startMs })), [segments]);
   const search = useLineSearch(lines);
   useFindShortcut(search.input);
@@ -75,9 +77,12 @@ export function LiveView({ segments, elapsedMs, paused, app, livePreview, flashI
             </button>
           ) : null}
         </section>
-        <section className="live-col live-chat" aria-label="Pregunta sobre la reunión">
-          {chat}
-        </section>
+        <div className="live-col live-side">
+          {note}
+          <section className="live-chat" aria-label="Pregunta sobre la reunión">
+            {chat}
+          </section>
+        </div>
       </div>
     </div>
   );
