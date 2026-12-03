@@ -178,6 +178,70 @@ async fn deleting_a_capture_removes_its_file() {
     assert!(r.core.store.list_captures(id).await.unwrap().is_empty());
 }
 
+fn capture(meeting_id: MeetingId, n: u128, at: u64) -> Capture {
+    Capture {
+        id: CaptureId::from_u128(n),
+        meeting_id,
+        at: MediaMs(at),
+        at_wall: UnixMs(1),
+        path: format!("captures/{at:09}-manual.jpg"),
+        reason: CaptureReason::Manual,
+        phash: "0".repeat(16),
+        width: 1,
+        height: 1,
+        keyword: None,
+        topic_path: None,
+        action_item_ids: vec![],
+    }
+}
+
+#[tokio::test]
+async fn trimming_a_meeting_drops_everything_after_the_cut_and_reprocesses_it() {
+    use acta_audio::writer::{SegmentWriter, SegmentWriterConfig};
+    use acta_core::recording::{AudioFormat, AudioFrame, StopReason, Track};
+    let r = rig().await;
+    let id = meeting(&r.core, 4).await;
+    let t0 = UnixMs(1_700_000_000_000);
+    let mut w = SegmentWriter::create(
+        SegmentWriterConfig { layout: r.layout.clone(), meeting_id: id, format: AudioFormat::WORKING, segment_seconds: 1, flush_every_ms: 1_000 },
+        t0,
+    )
+    .unwrap();
+    for n in 0..30u64 {
+        for track in [Track::Mic, Track::System] {
+            w.push(&AudioFrame { track, seq: n, pts_us: n * 100_000, sample_rate: 16_000, samples: vec![800; 1_600] }).unwrap();
+        }
+    }
+    w.finish(StopReason::User, t0.plus_ms(3_000)).unwrap();
+    acta_audio::concat::finalize_audio(&r.layout, id).unwrap();
+    for c in [capture(id, 1, 1_000), capture(id, 2, 2_500)] {
+        std::fs::create_dir_all(r.layout.captures_dir(id)).unwrap();
+        std::fs::write(r.layout.meeting_dir(id).join(&c.path), b"jpg").unwrap();
+        r.core.store.add_capture(c).await.unwrap();
+    }
+
+    let busy = r.core.meeting_trim(id, MediaMs(1_500)).await;
+    assert!(matches!(busy, Err(PortError::InvalidInput(_))), "mientras graba o procesa no se recorta: {busy:?}");
+
+    let ready = MeetingPatch { status: Some(MeetingStatus::Ready), duration: Some(MediaMs(3_000)), ..MeetingPatch::default() };
+    r.core.store.patch_meeting(id, ready).await.unwrap();
+    r.core.meeting_trim(id, MediaMs(1_500)).await.unwrap();
+
+    let m = r.core.store.get_meeting(id).await.unwrap().unwrap();
+    assert_eq!(m.duration, MediaMs(1_500));
+    assert_eq!(m.ended_at, Some(t0.plus_ms(1_500)));
+    assert_eq!(acta_audio::fileio::read_segment_samples(&r.layout.mix_wav(id)).unwrap().len(), 24_000);
+    let left: Vec<_> = r.core.store.list_captures(id).await.unwrap().into_iter().map(|c| c.at).collect();
+    assert_eq!(left, vec![MediaMs(1_000)], "la captura de después del corte se borra");
+    assert!(!r.layout.meeting_dir(id).join("captures/000002500-manual.jpg").exists());
+    assert!(matches!(r.core.meeting_trim(MeetingId::from_u128(999), MediaMs(1)).await, Err(PortError::NotFound(_))));
+}
+
+#[test]
+fn the_trim_command_is_in_the_contract() {
+    assert_eq!(acta_core::api::command_names::MEETING_TRIM, "meeting_trim");
+}
+
 #[tokio::test]
 async fn renaming_a_meeting_announces_it() {
     let r = rig().await;

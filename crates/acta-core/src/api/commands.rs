@@ -12,6 +12,7 @@
 //! | `meeting_update` | `{ id, title }` | `Meeting` |
 //! | `meeting_set_note` | `{ id, note }` | `Meeting` (nota personal; vacía la borra) |
 //! | `meeting_delete` | `{ id }` | `null` |
+//! | `meeting_trim` | `{ id, end }` | `null` (borra lo grabado desde `end` y reprocesa) |
 //! | `meeting_set_favourite` | `{ id, favourite }` | `Meeting` |
 //! | `group_set_favourite` | `{ id, favourite }` | `Group` |
 //! | `cleanup_suggestions` | — | `CleanupSuggestions` (vacío si están apagadas) |
@@ -90,6 +91,7 @@ pub mod command_names {
     pub const MEETING_GET: &str = "meeting_get";
     pub const MEETING_UPDATE: &str = "meeting_update";
     pub const MEETING_DELETE: &str = "meeting_delete";
+    pub const MEETING_TRIM: &str = "meeting_trim";
     pub const MEETING_REPROCESS: &str = "meeting_reprocess";
     pub const SPEAKER_RENAME: &str = "speaker_rename";
     pub const ACTION_ITEM_SET_DONE: &str = "action_item_set_done";

@@ -9,6 +9,7 @@ use crate::writer::{read_manifest, write_manifest_atomic};
 use acta_core::ids::MeetingId;
 use acta_core::layout::DataLayout;
 use acta_core::recording::{ManifestStatus, SegmentInfo, SessionManifest, Track};
+use acta_core::time::MediaMs;
 use acta_core::{PortError, PortResult};
 use std::fs::OpenOptions;
 use std::io::BufWriter;
@@ -194,6 +195,89 @@ pub fn finalize_audio(layout: &DataLayout, meeting_id: MeetingId) -> PortResult<
     mixdown(layout, &manifest)?;
     manifest.status = ManifestStatus::Finalized;
     write_manifest_atomic(layout, &manifest)?;
+    Ok(manifest)
+}
+
+fn remove_if_exists(path: &Path) -> PortResult<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Deja en `path` solo sus primeras `keep` muestras (vía `.tmp` + rename).
+fn truncate_wav(path: &Path, keep: u64) -> PortResult<()> {
+    let mut reader = hound::WavReader::open(path).map_err(io_err)?;
+    let rate = reader.spec().sample_rate;
+    write_wav_atomic(path, rate, |w| {
+        for s in reader.samples::<i16>().take(keep as usize) {
+            w.write_sample(s.map_err(io_err)?).map_err(io_err)?;
+        }
+        Ok(())
+    })
+}
+
+/// «Recortar aquí»: deja la reunión como si la grabación hubiera parado en
+/// `end`. Recorta pistas, mezcla, segmentos y manifiesto (los tramos de
+/// después dejan de caer en la reunión), y borra la transcripción en vivo y
+/// las cachés del pipeline, que hablan de la grabación entera: hay que
+/// reprocesar desde transcribir.
+///
+/// Las pistas van primero y el manifiesto al final: si algo falla a medias,
+/// el manifiesto sigue diciendo la duración vieja y el recorte se puede repetir.
+pub fn trim_audio(layout: &DataLayout, meeting_id: MeetingId, end: MediaMs) -> PortResult<SessionManifest> {
+    let mut manifest = read_manifest(layout, meeting_id)?;
+    let rate = u64::from(manifest.format.sample_rate);
+    let cut = end.0 * rate / 1000;
+    if cut == 0 || cut >= total_samples(&manifest) {
+        return Err(PortError::InvalidInput("El corte tiene que caer dentro de la grabación.".into()));
+    }
+
+    for track in Track::ALL {
+        let wav = layout.track_wav(meeting_id, track);
+        if wav.exists() {
+            truncate_wav(&wav, cut)?;
+        }
+    }
+    if Track::ALL.iter().all(|t| layout.track_wav(meeting_id, *t).exists()) {
+        mixdown(layout, &manifest)?;
+    }
+
+    let dir = layout.meeting_dir(meeting_id);
+    for t in &mut manifest.tracks {
+        let mut kept = Vec::with_capacity(t.segments.len());
+        for mut seg in std::mem::take(&mut t.segments) {
+            let start = segment_start_samples(&seg, rate);
+            let file = dir.join(&seg.file);
+            if start >= cut {
+                remove_if_exists(&file)?;
+                continue;
+            }
+            if start + seg.samples > cut {
+                let keep = cut - start;
+                // Sin el trozo (borrado tras unir, o ilegible) basta con el manifiesto.
+                if read_segment_samples(&file).is_ok() {
+                    truncate_wav(&file, keep)?;
+                }
+                seg.samples = keep;
+                seg.padded_samples = seg.padded_samples.min(keep);
+            }
+            kept.push(seg);
+        }
+        t.segments = kept;
+    }
+    manifest.spans.retain(|s| s.media_start < end);
+    if let Some(last) = manifest.spans.last_mut() {
+        let at_cut = last.wall_start.plus_ms((end.0 - last.media_start.0) as i64);
+        last.wall_end = Some(last.wall_end.map_or(at_cut, |e| e.min(at_cut)));
+    }
+    write_manifest_atomic(layout, &manifest)?;
+
+    for track in Track::ALL {
+        remove_if_exists(&layout.live_asr_path(meeting_id, track))?;
+        remove_if_exists(&layout.asr_cache_json(meeting_id, track))?;
+    }
+    remove_if_exists(&layout.diarization_cache_json(meeting_id))?;
     Ok(manifest)
 }
 

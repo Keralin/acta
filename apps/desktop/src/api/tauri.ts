@@ -21,6 +21,7 @@ export function createTauriApi(): ActaApi {
     meetingUpdate: (id, title) => invoke(C.meetingUpdate, { id, title }),
     meetingSetNote: (id, note) => invoke(C.meetingSetNote, { id, note }),
     meetingDelete: (id) => invoke(C.meetingDelete, { id }),
+    meetingTrim: (id, end) => invoke(C.meetingTrim, { id, end }),
     meetingSetFavourite: (id, favourite) => invoke(C.meetingSetFavourite, { id, favourite }),
     meetingReprocess: (request) => invoke(C.meetingReprocess, { request }),
     meetingRetry: (r) =>

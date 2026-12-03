@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { createMockApi } from "../../api";
@@ -202,5 +202,54 @@ describe("MeetingDetailContainer", () => {
     await waitFor(() => expect(controls.state.meetings).toHaveLength(0));
     expect(remove).toHaveBeenCalledTimes(2);
     expect(onBack).toHaveBeenCalledOnce();
+  });
+
+  it("recorta la reunión en el minuto elegido tras confirmar", async () => {
+    const { api, controls, d, container } = setup();
+    const trim = vi.spyOn(api, "meetingTrim");
+    await userEvent.click(await screen.findByRole("button", { name: "Recortar reunión" }));
+    const dialog = screen.getByRole("dialog", { name: "Recortar reunión" });
+    const at = within(dialog).getByRole("textbox", { name: "Cortar en" });
+    await userEvent.clear(at);
+    await userEvent.type(at, "10:00");
+    expect(within(dialog).getByText(/los últimos 5 min/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Recortar" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(trim).toHaveBeenCalledExactlyOnceWith(d.meeting.id, 600_000);
+    expect(controls.state.meetings[0]!.meeting.duration).toBe(600_000);
+    // Mismo fichero en disco, otro audio: el reproductor tiene que pedirlo de nuevo.
+    expect(container.querySelector("audio")!.getAttribute("src")).toMatch(/\?v=1$/);
+  });
+
+  it("el corte se elige arrastrando sobre la onda y se puede escuchar", async () => {
+    const { api, d } = setup();
+    const trim = vi.spyOn(api, "meetingTrim");
+    await userEvent.click(await screen.findByRole("button", { name: "Recortar reunión" }));
+    const dialog = screen.getByRole("dialog", { name: "Recortar reunión" });
+    fireEvent.change(within(dialog).getByRole("slider", { name: "Punto de corte" }), { target: { value: "720000" } });
+    expect(within(dialog).getByRole("textbox", { name: "Cortar en" })).toHaveValue("12:00");
+    expect(within(dialog).getByText(/los últimos 3 min/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Escuchar el corte" }));
+    expect(screen.getByRole("group", { name: "Reproductor" })).toHaveTextContent("11:55");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Recortar" }));
+    await waitFor(() => expect(trim).toHaveBeenCalledExactlyOnceWith(d.meeting.id, 720_000));
+  });
+
+  it.each(["0:00", "15:00", "20:00", "diez"])("no deja recortar en %s, fuera de la grabación", async (value) => {
+    const { api } = setup();
+    const trim = vi.spyOn(api, "meetingTrim");
+    await userEvent.click(await screen.findByRole("button", { name: "Recortar reunión" }));
+    const dialog = screen.getByRole("dialog", { name: "Recortar reunión" });
+    await userEvent.clear(within(dialog).getByRole("textbox", { name: "Cortar en" }));
+    await userEvent.type(within(dialog).getByRole("textbox", { name: "Cortar en" }), value);
+    expect(within(dialog).getByRole("button", { name: "Recortar" })).toBeDisabled();
+    expect(trim).not.toHaveBeenCalled();
+  });
+
+  it("solo se recorta una reunión ya procesada y con audio", async () => {
+    setup((d) => {
+      d.meeting.status = "processing";
+    });
+    expect(await screen.findByRole("button", { name: "Recortar reunión" })).toBeDisabled();
   });
 });

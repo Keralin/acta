@@ -501,6 +501,14 @@ export function createMockApi(seed: Partial<MockState> = {}): { api: ActaApi; co
     async meetingDelete(id) {
       state.meetings = state.meetings.filter((m) => m.meeting.id !== id);
     },
+    async meetingTrim(id, end) {
+      const m = findMeeting(id);
+      if (end <= 0 || end >= m.meeting.duration) throw { code: "invalidInput", message: "El corte tiene que caer dentro de la grabación." } satisfies T.ApiError;
+      m.meeting = { ...m.meeting, duration: end };
+      m.captures = m.captures.filter((c) => c.at < end);
+      m.transcript = { ...m.transcript, utterances: m.transcript.utterances.filter((u) => u.start < end) };
+      emit("meeting:updated", { meetingId: id, status: m.meeting.status, title: m.meeting.title });
+    },
     async meetingSetFavourite(id, favourite) {
       const m = findMeeting(id);
       m.meeting = { ...m.meeting, favourite };

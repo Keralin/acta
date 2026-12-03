@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Citation, LiveSegment, LlmOverride, MeetingDetail, ProcessingStep, Settings, VoiceprintSummary } from "../../api";
 import { useApi, useApiEvent } from "../../app/ApiContext";
-import { ChevronLeft, FolderOpen, Pencil, Trash2, TriangleAlert, X } from "lucide-react";
+import { ChevronLeft, FolderOpen, Pencil, Scissors, Trash2, TriangleAlert, X } from "lucide-react";
 import { formatDay, formatDuration, formatTime, platformLabel } from "../../shared/format";
 import { StarButton } from "../../shared/ui/Star";
 import { AvatarStack, Badge, EmptyState, IconButton, PlatformIcon, Tabs, errorMessage, type TabDef } from "../../shared/ui/ui";
@@ -23,6 +23,7 @@ import { RetryMenu } from "./RetryMenu";
 import { useProcessingTimeline } from "./useProcessingTimeline";
 import { useMeetingDetail } from "./useMeetingDetail";
 import { DeleteMeetingDialog } from "./DeleteMeetingDialog";
+import { TrimMeetingDialog } from "./TrimMeetingDialog";
 
 const capitalizeFirst = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
@@ -86,6 +87,8 @@ function Body({ meetingId, initialSeekMs, onBack, onOpenMeeting, detail, voicepr
   const [title, setTitle] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [trimming, setTrimming] = useState(false);
+  const [audioVersion, setAudioVersion] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const { seek } = player;
 
@@ -186,6 +189,14 @@ function Body({ meetingId, initialSeekMs, onBack, onOpenMeeting, detail, voicepr
               }}
             />
             <StarButton className="star-glass" on={meeting.favourite} name={meeting.title} size={17} onToggle={(f) => void run(() => api.meetingSetFavourite(meeting.id, f))} />
+            <IconButton
+              label="Recortar reunión"
+              variant="glass"
+              disabled={!detail.audio.mix || (meeting.status !== "ready" && meeting.status !== "failed")}
+              onClick={() => setTrimming(true)}
+            >
+              <Scissors size={15} strokeWidth={1.9} aria-hidden />
+            </IconButton>
             <IconButton
               label="Eliminar reunión"
               variant="glass"
@@ -314,8 +325,23 @@ function Body({ meetingId, initialSeekMs, onBack, onOpenMeeting, detail, voicepr
         </div>
       </article>
       <div className="player-dock">
-        <AudioPlayer activity={activity} durationMs={meeting.duration} />
+        <AudioPlayer key={audioVersion} version={audioVersion} activity={activity} durationMs={meeting.duration} />
       </div>
+      {trimming ? (
+        <TrimMeetingDialog
+          duration={meeting.duration}
+          startAt={player.currentMs}
+          activity={activity}
+          onListen={player.seek}
+          onClose={() => setTrimming(false)}
+          onTrim={async (end) => {
+            await api.meetingTrim(meeting.id, end);
+            player.seek(0);
+            setAudioVersion((v) => v + 1);
+            await reload();
+          }}
+        />
+      ) : null}
       {confirmingDelete ? (
         <DeleteMeetingDialog
           title={meeting.title}

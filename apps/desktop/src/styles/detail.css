@@ -4,6 +4,14 @@
 .delete-meeting-dialog h2 { margin: 0 0 12px; }
 .delete-meeting-dialog p { line-height: 1.6; overflow-wrap: anywhere; }
 .delete-meeting-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
+.modal.trim-meeting-dialog { width: min(560px, 100%); }
+.trim-wave { position: relative; height: 56px; margin: 14px 0 12px; display: flex; align-items: center; }
+.trim-wave:has(.player-seek:focus-visible) { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 4px; border-radius: 6px; }
+.wave-bar.wave-bar-cut { background: var(--danger); opacity: 0.45; }
+.trim-line { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--danger); pointer-events: none; }
+.trim-at { display: flex; align-items: center; gap: 10px; }
+.trim-at label { display: flex; align-items: center; gap: 8px; }
+.trim-at input { width: 9ch; font-variant-numeric: tabular-nums; }
 .detail-head { padding-top: 34px; display: flex; flex-direction: column; gap: 16px; }
 .detail-bar { display: flex; align-items: center; gap: 8px; }
 .detail-hero { display: flex; align-items: center; gap: 16px; }
