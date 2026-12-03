@@ -229,7 +229,7 @@ async fn enabled_providers_are_listed_with_models_and_their_default_roles() {
     assert_eq!(ids, vec!["claude-cli", "nan"], "codex y ollama están desactivados");
     let claude = &list[0];
     assert!(claude.is_default && claude.default_for.contains(&"minutes".to_string()));
-    assert!(claude.models.iter().any(|m| m == "sonnet"));
+    assert_eq!(claude.models, vec!["sonnet", "opus", "haiku", "fable"]);
     let nan = &list[1];
     assert_eq!(nan.kind, "openAiCompatible");
     assert_eq!(nan.default_model.as_deref(), Some("deepseek-v4-pro"));
@@ -362,9 +362,9 @@ async fn warming_loads_only_the_downloaded_speech_models() {
     impl ModelManager for Models {
         async fn status(&self) -> PortResult<Vec<ModelStatus>> {
             Ok(vec![
-                ModelStatus { name: "asr".into(), downloaded: true, bytes: None },
-                ModelStatus { name: "diarizer".into(), downloaded: false, bytes: None },
-                ModelStatus { name: "vad".into(), downloaded: true, bytes: None },
+                ModelStatus { name: "asr".into(), downloaded: true, bytes: None, model_id: Some("parakeet-tdt-0.6b-v3".into()) },
+                ModelStatus { name: "diarizer".into(), downloaded: false, bytes: None, model_id: Some("speaker-diarization".into()) },
+                ModelStatus { name: "vad".into(), downloaded: true, bytes: None, model_id: Some("silero-vad".into()) },
             ])
         }
         async fn download(&self, name: &str) -> PortResult<EventStream<ModelDownload>> {

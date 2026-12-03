@@ -102,6 +102,8 @@ describe("bienvenida de primer arranque", () => {
     await goToStep(4);
     expect(within(dialog).getByRole("heading", { name: "Transcripción en tu Mac" })).toBeInTheDocument();
     await within(dialog).findByRole("listitem", { name: "Separar hablantes" });
+    expect(within(dialog).getByText("Parakeet TDT 0.6B v3 · NVIDIA")).toBeInTheDocument();
+    expect(within(dialog).getByText("pyannote community-1 · FluidAudio")).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Descargar todo" }));
     expect(download.mock.calls.map((c) => c[0])).toEqual(["diarizer", "vad"]);
     act(() => controls.emit("model:download", { name: "diarizer", fraction: 0.5, done: false, error: null }));

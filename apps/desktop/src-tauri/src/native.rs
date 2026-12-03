@@ -188,7 +188,10 @@ mod mac {
                 .status()
                 .await?
                 .into_iter()
-                .map(|m| ModelStatus { name: m.name, downloaded: m.downloaded, bytes: m.bytes })
+                .map(|m| {
+                    let model_id = acta_mac_bridge::transcription::voice_model_id(&m.name).map(str::to_owned);
+                    ModelStatus { name: m.name, downloaded: m.downloaded, bytes: m.bytes, model_id }
+                })
                 .collect())
         }
         async fn download(&self, name: &str) -> PortResult<EventStream<ModelDownload>> {

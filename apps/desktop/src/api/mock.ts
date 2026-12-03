@@ -85,8 +85,8 @@ export function searchUtterances(utterances: T.Utterance[], query: string): T.Tr
 }
 
 const CLI_MODELS: Partial<Record<T.ProviderKind["type"], string[]>> = {
-  claudeCli: ["sonnet", "opus", "haiku"],
-  codexCli: [],
+  claudeCli: ["sonnet", "opus", "haiku", "fable"],
+  codexCli: ["gpt-6.2-sol"],
   cursorCli: ["auto"],
 };
 
@@ -357,9 +357,9 @@ export function createMockApi(seed: Partial<MockState> = {}): { api: ActaApi; co
     voiceprints: [],
     settings: defaultSettings(),
     models: [
-      { name: "asr", downloaded: true, bytes: 600_000_000 },
-      { name: "diarizer", downloaded: false, bytes: null },
-      { name: "vad", downloaded: false, bytes: null },
+      { name: "asr", downloaded: true, bytes: 600_000_000, modelId: "parakeet-tdt-0.6b-v3" },
+      { name: "diarizer", downloaded: false, bytes: null, modelId: "speaker-diarization" },
+      { name: "vad", downloaded: false, bytes: null, modelId: "silero-vad" },
     ],
     permissions: [
       { kind: "microphone", status: "granted", target: null },
@@ -766,8 +766,10 @@ export function createMockApi(seed: Partial<MockState> = {}): { api: ActaApi; co
       if (!models) throw { code: "unavailable", message: `no se pudo conectar con ${key}/models: ¿está el servidor en marcha?` } satisfies T.ApiError;
       return [...models];
     },
-    async llmListCursorModels() {
-      return [...(CLI_MODELS.cursorCli ?? [])];
+    async llmListCliModels(kind) {
+      const models = CLI_MODELS[kind];
+      if (!models) throw { code: "unavailable", message: `no se pudo listar modelos de ${kind}` } satisfies T.ApiError;
+      return [...models];
     },
     async llmDetectLocal() {
       return structuredClone(state.local);

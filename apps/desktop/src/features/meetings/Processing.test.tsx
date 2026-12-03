@@ -12,7 +12,7 @@ import { trackProgress, type StepTimings } from "./useProcessingTimeline";
 
 const PROVIDERS: AvailableProvider[] = [
   { providerId: "claude-cli", label: "Claude Code (CLI)", kind: "claudeCli", models: ["sonnet", "opus"], defaultModel: "sonnet", isDefault: true, defaultFor: ["minutes", "chat"] },
-  { providerId: "codex", label: "Codex", kind: "codexCli", models: [], defaultModel: null, isDefault: false, defaultFor: [] },
+  { providerId: "codex", label: "Codex", kind: "codexCli", models: ["gpt-6.2-sol"], defaultModel: null, isDefault: false, defaultFor: [] },
 ];
 
 describe("RetryMenu", () => {
@@ -36,9 +36,18 @@ describe("RetryMenu", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
-  it("un proveedor sin lista de modelos se elige entero", async () => {
+  it("Codex ofrece sus modelos en «Reintentar con…»", async () => {
     const onRetry = vi.fn();
     render(<RetryMenu onRetry={onRetry} loadProviders={async () => PROVIDERS} />);
+    await userEvent.click(screen.getByRole("button", { name: "Reintentar con…" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Codex · gpt-6.2-sol" }));
+    expect(onRetry).toHaveBeenCalledWith({ providerId: "codex", model: "gpt-6.2-sol" });
+  });
+
+  it("un proveedor sin lista de modelos se elige entero", async () => {
+    const onRetry = vi.fn();
+    const bare: AvailableProvider[] = [{ providerId: "codex", label: "Codex", kind: "codexCli", models: [], defaultModel: null, isDefault: false, defaultFor: [] }];
+    render(<RetryMenu onRetry={onRetry} loadProviders={async () => bare} />);
     await userEvent.click(screen.getByRole("button", { name: "Reintentar con…" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Codex" }));
     expect(onRetry).toHaveBeenCalledWith({ providerId: "codex", model: null });
@@ -48,7 +57,7 @@ describe("RetryMenu", () => {
     const onRetry = vi.fn();
     render(<RetryMenu onRetry={onRetry} loadProviders={async () => PROVIDERS} />);
     await userEvent.click(screen.getByRole("button", { name: "Reintentar con…" }));
-    await screen.findByRole("menuitem", { name: "Codex" });
+    await screen.findByRole("menuitem", { name: "Codex · gpt-6.2-sol" });
     await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
     expect(onRetry).toHaveBeenCalledWith({ providerId: "claude-cli", model: "opus" });
     await userEvent.click(screen.getByRole("button", { name: "Reintentar con…" }));

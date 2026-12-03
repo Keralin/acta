@@ -4,7 +4,7 @@ import type { ModelDownload, ModelStatus, PermissionKind, PermissionState, Setti
 import { ActaMark } from "../../shared/brand/ActaMark";
 import { BrandLogo } from "../../shared/brand/BrandLogo";
 import { Badge, Button, ProgressBar, StatusDot, Stepper, Switch } from "../../shared/ui/ui";
-import { MODEL_ICON, MODEL_LABEL, MODEL_WHAT, formatBytes } from "../settings/ModelsSection";
+import { MODEL_ICON, MODEL_LABEL, MODEL_WHAT, formatBytes, modelProductName } from "../settings/ModelsSection";
 import { PERMISSION_ICON, PERMISSION_LABEL, PERMISSION_REQUIRED, PERMISSION_STATUS, PERMISSION_TONE, PERMISSION_WHY, permissionKey, permissionName, permissionTargetHint } from "../settings/PermissionsSection";
 
 /** Cabecera común de cada paso. */
@@ -156,6 +156,7 @@ export function ModelsStep({ models, downloads, onDownload, error, onRetry }: Mo
               <span className="row-text">
                 <span className="row-label">{label}</span>
                 <span className="row-hint">{MODEL_WHAT[m.name] ?? "Modelo local."}</span>
+                {modelProductName(m) ? <span className="row-hint">{modelProductName(m)}</span> : null}
                 {running(m.name) && d ? (
                   <span className="model-progress">
                     <ProgressBar fraction={d.fraction} label={`Descargando ${label}`} />
