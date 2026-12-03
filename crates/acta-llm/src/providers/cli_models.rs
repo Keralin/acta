@@ -1,9 +1,10 @@
-//! Listado de modelos de los CLI (`claude`, `codex`, `cursor-agent`) para
+//! Listado de modelos de los CLI (`claude`, `codex`, `cursor-agent`, `opencode`) para
 //! Ajustes y «Reintentar con…». Un solo sitio: aliases de Claude, `codex debug
-//! models` y `cursor-agent models`.
+//! models`, `cursor-agent models` y `opencode models`.
 
 use super::common::{ensure_binary, tail};
 use super::cursor;
+use super::opencode;
 use acta_core::{PortError, PortResult};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
@@ -24,6 +25,7 @@ pub enum CliKind {
     Claude,
     Codex,
     Cursor,
+    OpenCode,
 }
 
 impl CliKind {
@@ -32,8 +34,9 @@ impl CliKind {
             "claudeCli" | "claude" => Ok(Self::Claude),
             "codexCli" | "codex" => Ok(Self::Codex),
             "cursorCli" | "cursor" => Ok(Self::Cursor),
+            "opencodeCli" | "opencode" => Ok(Self::OpenCode),
             other => Err(PortError::InvalidInput(format!(
-                "Tipo de CLI desconocido: {other}. Usa claudeCli, codexCli o cursorCli."
+                "Tipo de CLI desconocido: {other}. Usa claudeCli, codexCli, cursorCli o opencodeCli."
             ))),
         }
     }
@@ -43,6 +46,7 @@ impl CliKind {
             Self::Claude => "claudeCli",
             Self::Codex => "codexCli",
             Self::Cursor => "cursorCli",
+            Self::OpenCode => "opencodeCli",
         }
     }
 }
@@ -97,6 +101,7 @@ pub async fn list_models(
         CliKind::Claude => Ok(claude_aliases()),
         CliKind::Codex => list_codex(binary, env, timeout).await,
         CliKind::Cursor => cursor::list_models(binary, env, timeout).await,
+        CliKind::OpenCode => opencode::list_models(binary, env, timeout).await,
     }
 }
 
@@ -170,6 +175,7 @@ mod tests {
         assert_eq!(CliKind::parse("claudeCli").unwrap(), CliKind::Claude);
         assert_eq!(CliKind::parse("codexCli").unwrap(), CliKind::Codex);
         assert_eq!(CliKind::parse("cursorCli").unwrap(), CliKind::Cursor);
+        assert_eq!(CliKind::parse("opencodeCli").unwrap(), CliKind::OpenCode);
         assert!(CliKind::parse("foo").is_err());
     }
 

@@ -31,7 +31,7 @@ pub async fn llm_list_models(
     models::list_models(&base_url, key.as_deref(), LIST_TIMEOUT).await.map_err(ApiError::from)
 }
 
-/// Modelos de un CLI (`claudeCli` aliases / `codex debug models` / `cursor-agent models`).
+/// Modelos de un CLI (`claudeCli` aliases / `codex debug models` / `cursor-agent models` / `opencode models`).
 /// Recibe la ruta de la tarjeta para que funcione antes de guardar.
 #[tauri::command]
 pub async fn llm_list_cli_models(kind: String, binary_path: PathBuf, extra_env: BTreeMap<String, String>) -> ApiResult<Vec<String>> {

@@ -75,6 +75,13 @@ describe("mock api", () => {
     await expect(api.llmListModels("http://127.0.0.1:9/v1")).rejects.toMatchObject({ code: "unavailable" });
   });
 
+  it("lists OpenCode models via llm_list_cli_models", async () => {
+    const { api } = createMockApi();
+    expect(COMMANDS.llmListCliModels).toBe("llm_list_cli_models");
+    expect(await api.llmListCliModels("opencodeCli", "/x/opencode", {})).toEqual(["github-copilot/gemini-4-neon", "opencode/gpt-5-nano"]);
+  });
+
+
   it("remembers the links it was asked to open in the browser", async () => {
     const { api, controls } = createMockApi();
     await api.openExternalUrl("https://cloud.nan.builders/r/YZ524NPK");

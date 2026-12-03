@@ -1,5 +1,5 @@
 //! Proveedores LLM (WP3). Ver docs/01-arquitectura.md §7.2 para las líneas de
-//! comando exactas de `claude`, `codex` y `cursor-agent`.
+//! comando exactas de `claude`, `codex`, `cursor-agent` y `opencode`.
 //!
 //! Los CLI se lanzan SOLO con `process::run_supervised`, con el binario
 //! instalado por el usuario (ruta absoluta + `extra_env`). No se leen ni se
@@ -17,6 +17,7 @@ pub mod fallback;
 pub(crate) mod http;
 pub mod models;
 pub mod openai;
+pub mod opencode;
 pub mod presets;
 pub mod sse;
 
@@ -26,6 +27,7 @@ pub use codex::CodexCliProvider;
 pub use cursor::CursorCliProvider;
 pub use fallback::{FallbackProvider, FallbackSticky, FallbackWritten, fallback_candidates, is_local_kind};
 pub use openai::OpenAiCompatibleProvider;
+pub use opencode::OpenCodeCliProvider;
 
 use acta_core::llm::*;
 use acta_core::{PortError, PortResult};
@@ -91,6 +93,13 @@ impl LlmProviderFactory for DefaultProviderFactory {
                 timeout,
             )),
             ProviderKind::CursorCli { binary_path, model, extra_env } => Arc::new(CursorCliProvider::new(
+                id,
+                binary_path.clone(),
+                model.clone(),
+                extra_env.clone(),
+                timeout,
+            )),
+            ProviderKind::OpenCodeCli { binary_path, model, extra_env } => Arc::new(OpenCodeCliProvider::new(
                 id,
                 binary_path.clone(),
                 model.clone(),
@@ -173,7 +182,8 @@ mod tests {
         let kinds = vec![
             ProviderKind::ClaudeCli { binary_path: bin.clone(), model: None, effort: Some("high".into()), extra_env: BTreeMap::new() },
             ProviderKind::CodexCli { binary_path: bin.clone(), model: None, extra_env: BTreeMap::new() },
-            ProviderKind::CursorCli { binary_path: bin, model: None, extra_env: BTreeMap::new() },
+            ProviderKind::CursorCli { binary_path: bin.clone(), model: None, extra_env: BTreeMap::new() },
+            ProviderKind::OpenCodeCli { binary_path: bin, model: None, extra_env: BTreeMap::new() },
             ProviderKind::OpenAiCompatible { base_url: "http://localhost:11434/v1".into(), model: "m".into(), api_key: None },
             ProviderKind::Anthropic { model: "m".into(), api_key: secret() },
         ];
