@@ -443,7 +443,7 @@ Tabla completa de comandos: `crates/acta-core/src/api/commands.rs` (documentaci�
 | Área | Comandos |
 |---|---|
 | Sesión | `session_get_state`, `session_start{app?}`, `session_pause`, `session_resume`, `session_stop`, `session_dismiss`, `prompt_answer{promptId, answer}`, `capture_manual` (todos devuelven `SessionSnapshot`, salvo `capture_manual`) |
-| Reuniones | `meetings_list{query}`, `meeting_get{id}`, `meeting_update{id, title}`, `meeting_delete{id}`, `meeting_set_favourite{id, favourite}`, `meeting_reprocess{request}`, `speaker_rename{meetingId, speakerId, displayName, remember}`, `action_item_set_done{id, done}`, `capture_delete{id}` |
+| Reuniones | `meetings_list{query}`, `meeting_get{id}`, `meeting_update{id, title}`, `meeting_delete{id}`, `meeting_trim{id, end}`, `meeting_set_favourite{id, favourite}`, `meeting_reprocess{request}`, `speaker_rename{meetingId, speakerId, displayName, remember}`, `action_item_set_done{id, done}`, `capture_delete{id}` |
 | Limpieza | `cleanup_suggestions`, `cleanup_delete{ids}`, `cleanup_keep{ids}` (§16) |
 | Modelo local | `local_llm_status`, `local_llm_download{modelId}`, `local_llm_cancel{modelId}`, `local_llm_delete{modelId}`, `local_llm_test{modelId}` (§15) |
 | Grupos | `groups_list`, `group_create`, `group_update`, `group_delete`, `group_set_favourite{id, favourite}`, `group_add_meeting`, `group_remove_meeting`, `group_suggestions_list`, `group_suggestions_refresh`, `group_suggestion_accept`, `group_suggestion_dismiss` |

@@ -398,6 +398,35 @@ impl AppCore {
         }
     }
 
+    /// «Recortar aquí»: lo grabado desde `end` (audio, capturas, lo transcrito)
+    /// se borra y la reunión se vuelve a procesar entera, sin ese tramo.
+    pub async fn meeting_trim(&self, id: MeetingId, end: acta_core::time::MediaMs) -> PortResult<()> {
+        let meeting = self.store.get_meeting(id).await?.ok_or_else(|| PortError::NotFound("No existe esa reunión.".into()))?;
+        if !matches!(meeting.status, MeetingStatus::Ready | MeetingStatus::Failed) {
+            return Err(PortError::InvalidInput("Espera a que la reunión termine de grabarse y procesarse.".into()));
+        }
+        let layout = self.layout.clone();
+        let manifest = tokio::task::spawn_blocking(move || acta_audio::concat::trim_audio(&layout, id, end))
+            .await
+            .map_err(|e| PortError::Internal(format!("join: {e}")))??;
+        for c in self.store.list_captures(id).await? {
+            if c.at >= end {
+                self.capture_delete(c.id).await?;
+            }
+        }
+        let events: Vec<acta_core::screen::ScreenEvent> =
+            acta_audio::supervisor::files::read_jsonl(&self.layout.live_screen_path(id));
+        let shares = acta_audio::processing::screen_shares(&events, &manifest);
+        self.store.save_screen_shares(id, shares).await?;
+        let patch = MeetingPatch {
+            duration: Some(acta_audio::processing::manifest_duration(&manifest)),
+            ended_at: manifest.spans.last().and_then(|s| s.wall_end),
+            ..MeetingPatch::default()
+        };
+        self.store.patch_meeting(id, patch).await?;
+        self.meeting_reprocess(ReprocessRequest { meeting_id: id, steps: vec![], llm: None }).await
+    }
+
     pub async fn meeting_reprocess(&self, request: ReprocessRequest) -> PortResult<()> {
         if self.store.get_meeting(request.meeting_id).await?.is_none() {
             return Err(PortError::NotFound("No existe esa reunión.".into()));
