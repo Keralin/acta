@@ -371,6 +371,24 @@ pub fn dbfs(samples: &[i16]) -> f32 {
 }
 
 pub fn write_wav(path: &Path, rate: u32, samples: &[i16]) -> PortResult<()> {
+    let bytes = wav_bytes(path, rate, samples)?;
+    Ok(write_atomic(path, &bytes)?)
+}
+
+/// Como [`write_wav`] para un fichero de usar y tirar: sin esperar a que el disco lo
+/// confirme (con minutos de audio cada pocos segundos es caro) y fuera del hilo async.
+pub async fn write_temp_wav(path: &Path, rate: u32, samples: Vec<i16>) -> PortResult<()> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let bytes = wav_bytes(&path, rate, &samples)?;
+        Ok(std::fs::write(&path, bytes)?)
+    })
+    .await
+    .map_err(|e| acta_core::PortError::Internal(format!("join: {e}")))?
+}
+
+/// El WAV completo en memoria; crea la carpeta de `path` si falta.
+fn wav_bytes(path: &Path, rate: u32, samples: &[i16]) -> PortResult<Vec<u8>> {
     let spec = hound::WavSpec { channels: 1, sample_rate: rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
     let mut cursor = std::io::Cursor::new(Vec::with_capacity(44 + samples.len() * 2));
     {
@@ -383,7 +401,7 @@ pub fn write_wav(path: &Path, rate: u32, samples: &[i16]) -> PortResult<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    Ok(write_atomic(path, cursor.get_ref())?)
+    Ok(cursor.into_inner())
 }
 
 pub fn read_state(layout: &DataLayout, id: MeetingId, track: Track) -> Option<LiveAsrState> {

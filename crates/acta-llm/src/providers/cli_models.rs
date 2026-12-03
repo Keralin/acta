@@ -188,6 +188,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(not(unix), ignore = "el binario falso es un script #!/bin/sh")]
     async fn codex_runs_debug_models() {
         let dir = tempfile::tempdir().expect("dir");
         let bin = fake_script(
@@ -207,6 +208,7 @@ echo '{"models":[{"slug":"gpt-6.2-sol","visibility":"list","display_name":"GPT"}
     }
 
     #[tokio::test]
+    #[cfg_attr(not(unix), ignore = "el binario falso es un script #!/bin/sh")]
     async fn cache_avoids_a_second_codex_call() {
         let dir = tempfile::tempdir().expect("dir");
         let counter = dir.path().join("n");

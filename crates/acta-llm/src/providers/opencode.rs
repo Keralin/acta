@@ -398,6 +398,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(not(unix), ignore = "el binario falso es un script #!/bin/sh")]
     async fn writes_isolated_config_embeds_schema_and_extracts_json() {
         let dir = tempfile::tempdir().expect("dir");
         let out = dir.path().join("out");
@@ -428,6 +429,7 @@ printf '%s\n' '{"type":"step_finish","part":{"tokens":{"input":50,"output":5}}}'
     /// sin `-m`, OpenCode cae al tier gratuito limitado. Debe pasarse el último
     /// modelo no gratuito de `~/.local/state/opencode/model.json`.
     #[tokio::test]
+    #[cfg_attr(not(unix), ignore = "el binario falso es un script #!/bin/sh")]
     async fn empty_model_uses_recent_non_free_model_from_home() {
         let dir = tempfile::tempdir().expect("dir");
         let home = dir.path().join("home");
