@@ -111,6 +111,9 @@ pub(crate) enum Request {
     Health(oneshot::Sender<Vec<HealthWarning>>),
     UpdateSettings(Box<Settings>),
     Reprocess(MeetingId, Vec<ProcessingStep>),
+    /// Corta el procesado de una reunión (pendiente o activo) y avisa al
+    /// terminar. Es lo que espera el borrado antes de quitar fila y carpeta.
+    CancelProcessing(MeetingId, oneshot::Sender<()>),
     CaptureManual(oneshot::Sender<PortResult<Option<Capture>>>),
     Shutdown(oneshot::Sender<()>),
 }
@@ -194,6 +197,11 @@ impl SupervisorHandle {
     /// Captura manual de la pantalla compartida (si la captura está activa).
     pub async fn capture_manual(&self) -> PortResult<Option<Capture>> {
         self.ask(Request::CaptureManual).await?
+    }
+
+    /// Corta el procesado de una reunión y espera (con tope) a que pare.
+    pub async fn cancel_processing(&self, meeting_id: MeetingId) -> PortResult<()> {
+        self.ask(|reply| Request::CancelProcessing(meeting_id, reply)).await
     }
 
     /// Para la grabación en curso (`AppQuit`) y el detector. Idempotente.

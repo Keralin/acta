@@ -6,7 +6,7 @@ mod support;
 use acta_audio::supervisor::{SupervisorConfig, SupervisorEvent, SupervisorHandle, spawn_with};
 use acta_audio::writer::{SegmentWriter, SegmentWriterConfig, read_manifest};
 use acta_core::detection::{Confidence, DetectionEvent, Participant, SpeakerSignal};
-use acta_core::library::MeetingStatus;
+use acta_core::library::{MeetingStatus, MeetingStore};
 use acta_core::processing::ProcessingStep;
 use acta_core::recording::*;
 use acta_core::screen::{CaptureReason, ScreenEvent};
@@ -445,6 +445,74 @@ async fn speaker_signals_are_logged_and_pid_changes_retarget_the_tap() {
     rig.detector.push(DetectionEvent::AudioPidsChanged { app, at: T0.plus_ms(200) });
     eventually(|| rig.audio.retargets.lock().unwrap().iter().any(|t| t.pids == vec![42, 43, 99])).await;
     let _ = h;
+}
+
+#[tokio::test]
+async fn cancelling_the_active_job_stops_it_and_continues_with_the_next() {
+    let gate = Arc::new(Notify::new());
+    let rig = Rig::with_pipeline(FakePipeline { gate: Some(gate.clone()), ..FakePipeline::default() });
+    let h = start(&rig, Settings::default()).await;
+    let first = recording_id(&h.send(SessionEvent::StartRequested { app: None, at: T0 }).await.unwrap().state);
+    h.send(SessionEvent::StopRequested { reason: StopReason::User, at: T0.plus_ms(10) }).await.unwrap();
+    eventually(|| !rig.pipeline.runs.lock().unwrap().is_empty()).await;
+
+    let second = acta_core::ids::MeetingId::from_u128(77);
+    rig.store
+        .create_meeting(acta_core::library::NewMeeting {
+            id: second,
+            title: "Otra".into(),
+            platform: acta_core::detection::Platform::Other,
+            app_bundle_id: None,
+            started_at: T0,
+            language: "es".into(),
+        })
+        .await
+        .unwrap();
+    // La primera está en marcha y además otra vez en espera: se cancelan las dos.
+    h.reprocess(first, Vec::new()).unwrap();
+    h.reprocess(second, Vec::new()).unwrap();
+
+    let mut rx = h.subscribe();
+    h.cancel_processing(first).await.unwrap();
+    wait_state(&mut rx, "idle").await;
+    assert_eq!(
+        rig.store.meeting(first).unwrap().status,
+        MeetingStatus::Processing,
+        "cancelar no es un fallo"
+    );
+    eventually(|| rig.pipeline.runs.lock().unwrap().len() == 2).await;
+    gate.notify_one();
+    eventually(|| rig.store.meeting(second).unwrap().status == MeetingStatus::Ready).await;
+    assert_eq!(rig.pipeline.runs.lock().unwrap()[1].0, second);
+}
+
+#[tokio::test]
+async fn cancelling_a_pending_job_removes_it_without_running_it() {
+    let gate = Arc::new(Notify::new());
+    let rig = Rig::with_pipeline(FakePipeline { gate: Some(gate.clone()), ..FakePipeline::default() });
+    let h = start(&rig, Settings::default()).await;
+    let first = recording_id(&h.send(SessionEvent::StartRequested { app: None, at: T0 }).await.unwrap().state);
+    h.send(SessionEvent::StopRequested { reason: StopReason::User, at: T0.plus_ms(10) }).await.unwrap();
+    eventually(|| !rig.pipeline.runs.lock().unwrap().is_empty()).await;
+
+    let second = acta_core::ids::MeetingId::from_u128(78);
+    rig.store
+        .create_meeting(acta_core::library::NewMeeting {
+            id: second,
+            title: "Otra".into(),
+            platform: acta_core::detection::Platform::Other,
+            app_bundle_id: None,
+            started_at: T0,
+            language: "es".into(),
+        })
+        .await
+        .unwrap();
+    h.reprocess(second, Vec::new()).unwrap();
+    h.cancel_processing(second).await.unwrap();
+
+    gate.notify_one();
+    eventually(|| rig.store.meeting(first).unwrap().status == MeetingStatus::Ready).await;
+    assert_eq!(rig.pipeline.runs.lock().unwrap().len(), 1, "el pendiente no llega a correr");
 }
 
 #[tokio::test]

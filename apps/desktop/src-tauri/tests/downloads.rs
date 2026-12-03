@@ -9,7 +9,7 @@ use acta_core::layout::DataLayout;
 use acta_core::library::*;
 use acta_core::recording::Track;
 use acta_core::time::{MediaMs, SystemClock, UnixMs};
-use acta_core::transcription::{NameSource, Speaker, Transcript, Utterance};
+use acta_core::transcription::{AsrSegment, NameSource, Speaker, Transcript, Utterance};
 use acta_core::PortError;
 use acta_desktop_lib::app::{AppCore, CoreDeps, Emit};
 use acta_desktop_lib::export::TranscriptFormat;
@@ -85,6 +85,50 @@ async fn meeting(core: &AppCore, n: u128, title: &str) -> MeetingId {
     id
 }
 
+async fn bare_meeting(core: &AppCore, n: u128, title: &str) -> MeetingId {
+    let id = MeetingId::from_u128(n);
+    core.store
+        .create_meeting(NewMeeting { id, title: title.into(), platform: Platform::Teams, app_bundle_id: None, started_at: UnixMs(1_794_821_400_000), language: "es".into() })
+        .await
+        .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn the_provisional_transcript_is_downloaded_while_speakers_are_being_named() {
+    let r = rig().await;
+    let id = bare_meeting(&r.core, 10, "En curso").await;
+    let state = |text: &str, start: u64| acta_audio::live::LiveAsrState {
+        covered_ms: 9_000,
+        segments: vec![AsrSegment { start_ms: start, end_ms: start + 3_000, text: text.into(), confidence: None, words: vec![] }],
+    };
+    for (track, text, start) in [(Track::Mic, "Hola a todos", 1_000), (Track::System, "Vamos allá", 5_000)] {
+        let path = r.layout.live_asr_path(id, track);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec(&state(text, start)).unwrap()).unwrap();
+    }
+
+    let file = r.core.meeting_export_transcript(id, TranscriptFormat::Txt).await.unwrap();
+    let body = std::fs::read_to_string(&file.path).unwrap();
+    assert!(body.contains("Transcripción provisional (aún se están identificando los hablantes)"), "{body}");
+    let lines: Vec<&str> = body.lines().filter(|l| l.starts_with('[')).collect();
+    assert_eq!(lines, vec!["[00:01] Ana (yo): Hola a todos", "[00:05] Otros: Vamos allá"]);
+
+    let md = r.core.meeting_export_transcript(id, TranscriptFormat::Md).await.unwrap();
+    let body = std::fs::read_to_string(&md.path).unwrap();
+    assert!(body.contains("Transcripción provisional (aún se están identificando los hablantes)"), "{body}");
+    assert!(body.contains("**[00:01] Ana (yo):** Hola a todos"), "{body}");
+}
+
+#[tokio::test]
+async fn without_any_text_the_transcript_download_is_a_clear_error() {
+    let r = rig().await;
+    let id = bare_meeting(&r.core, 11, "Vacía").await;
+    let e = r.core.meeting_export_transcript(id, TranscriptFormat::Txt).await.unwrap_err();
+    assert!(matches!(e, PortError::NotFound(_)));
+    assert!(e.to_string().contains("todavía no tiene transcripción"), "{e}");
+}
+
 #[tokio::test]
 async fn the_transcript_is_downloaded_as_text_with_names_and_timestamps() {
     let r = rig().await;
@@ -96,6 +140,7 @@ async fn the_transcript_is_downloaded_as_text_with_names_and_timestamps() {
     assert!(name.ends_with(".txt") && !name.contains('/') && !name.contains(':'), "{name}");
     let body = std::fs::read_to_string(&path).unwrap();
     assert!(body.starts_with("Daily / equipo: ¿qué?\n"), "{body}");
+    assert!(!body.contains("provisional"), "la definitiva no lleva la cabecera provisional: {body}");
     // Orden temporal, nombre real, «Ana (yo)» para el usuario y horas pasada la primera.
     let lines: Vec<&str> = body.lines().filter(|l| l.starts_with('[')).collect();
     assert_eq!(

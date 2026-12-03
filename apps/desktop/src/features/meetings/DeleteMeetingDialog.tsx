@@ -3,13 +3,15 @@ import { Button, Modal, errorMessage } from "../../shared/ui/ui";
 
 interface Props {
   title: string;
+  /** La reunión se está procesando: al borrarla se cancela el trabajo en curso. */
+  processing: boolean;
   onClose(): void;
   onDelete(): Promise<void>;
   onDeleted(): void;
 }
 
 /** Confirmación dentro del webview: no depende de los diálogos de JavaScript. */
-export function DeleteMeetingDialog({ title, onClose, onDelete, onDeleted }: Props) {
+export function DeleteMeetingDialog({ title, processing, onClose, onDelete, onDeleted }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pending = useRef(false);
@@ -58,6 +60,7 @@ export function DeleteMeetingDialog({ title, onClose, onDelete, onDeleted }: Pro
       <div ref={content} tabIndex={-1} onKeyDown={onKeyDown} aria-busy={busy}>
         <h2>¿Eliminar esta reunión?</h2>
         <p>Se eliminarán «{title}» y todo su contenido: audio, transcripción, acta y capturas. No se puede deshacer.</p>
+        {processing ? <p className="muted">Se está procesando. Si la borras, se cancela.</p> : null}
         {error ? <p role="alert" className="error">{error}</p> : null}
         <div className="delete-meeting-actions">
           <Button ref={cancel} capsule disabled={busy} onClick={close}>Cancelar</Button>

@@ -9,7 +9,7 @@ use super::gate::CaptureGate;
 use super::queue::{Queue, spawn_queue};
 use super::{Msg, Request, SupervisorConfig, SupervisorEvent, SupervisorPorts};
 use crate::processing::manifest_duration;
-use crate::recovery::{recover, scan_incomplete};
+use crate::recovery::{discard_orphan, orphan_dirs, recover, scan_incomplete};
 use crate::watchdog::Watchdog;
 use crate::writer::{SegmentWriter, SegmentWriterConfig, read_manifest};
 use acta_core::EventStream;
@@ -244,6 +244,7 @@ impl Actor {
     /// Recupera sesiones que quedaron a medias (crash), reencola reuniones
     /// sin terminar de procesar y arranca la detección.
     pub async fn startup(&mut self) {
+        self.discard_orphans().await;
         let layout = self.ports.layout.clone();
         let incomplete = tokio::task::spawn_blocking(move || scan_incomplete(&layout))
             .await
@@ -262,6 +263,33 @@ impl Actor {
         }
         self.requeue_unfinished(&incomplete).await;
         self.start_detector().await;
+    }
+
+    /// Restos de un borrado que el paso en marcha volvió a crear: carpeta sin
+    /// manifiesto y sin fila. Solo se quita si dentro no hay nada que se pueda perder.
+    async fn discard_orphans(&self) {
+        let layout = self.ports.layout.clone();
+        let ids = match tokio::task::spawn_blocking(move || orphan_dirs(&layout)).await {
+            Ok(Ok(ids)) => ids,
+            Ok(Err(e)) => {
+                tracing::warn!("no se pudieron buscar carpetas huérfanas: {e}");
+                return;
+            }
+            Err(e) => {
+                tracing::warn!("no se pudieron buscar carpetas huérfanas: {e}");
+                return;
+            }
+        };
+        for id in ids {
+            match self.ports.store.get_meeting(id).await {
+                Ok(None) => {
+                    let layout = self.ports.layout.clone();
+                    let _ = tokio::task::spawn_blocking(move || discard_orphan(&layout, id)).await;
+                }
+                Ok(Some(_)) => {}
+                Err(e) => tracing::warn!(%id, "no se pudo comprobar una carpeta huérfana: {e}"),
+            }
+        }
     }
 
     /// Reuniones en `recording`/`processing` cuyo audio ya está cerrado: la
@@ -451,6 +479,14 @@ impl Actor {
                 }
             }
             Request::Reprocess(id, steps) => self.queue.enqueue(id, steps),
+            Request::CancelProcessing(id, reply) => {
+                // Fuera del bucle: la cola puede tardar unos segundos en parar.
+                let queue = self.queue.clone();
+                tokio::spawn(async move {
+                    queue.cancel(id).await;
+                    let _ = reply.send(());
+                });
+            }
             Request::CaptureManual(reply) => {
                 let r = if self.rec.as_ref().is_some_and(|r| r.screen_on) {
                     let at = self.now();

@@ -178,7 +178,7 @@ function Body({ meetingId, initialSeekMs, onBack, onOpenMeeting, detail, voicepr
             />
             <MeetingFilesMenu
               meetingId={meeting.id}
-              hasTranscript={detail.transcript.utterances.length > 0}
+              hasText={hasTranscript || liveSegments.length > 0}
               hasAudio={!!detail.audio.mix}
               onResult={(r) => {
                 setActionError("error" in r ? r.error : null);
@@ -317,7 +317,13 @@ function Body({ meetingId, initialSeekMs, onBack, onOpenMeeting, detail, voicepr
         <AudioPlayer activity={activity} durationMs={meeting.duration} />
       </div>
       {confirmingDelete ? (
-        <DeleteMeetingDialog title={meeting.title} onClose={() => setConfirmingDelete(false)} onDelete={() => api.meetingDelete(meeting.id)} onDeleted={onBack} />
+        <DeleteMeetingDialog
+          title={meeting.title}
+          processing={meeting.status === "processing"}
+          onClose={() => setConfirmingDelete(false)}
+          onDelete={() => api.meetingDelete(meeting.id)}
+          onDeleted={onBack}
+        />
       ) : null}
     </div>
   );

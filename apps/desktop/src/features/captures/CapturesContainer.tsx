@@ -10,8 +10,11 @@ export function CapturesContainer({ detail, onSeek, onChanged }: { detail: Meeti
     void api.appInfo().then((i) => setDataDir(i.dataDir));
   }, [api]);
 
+  if (!dataDir) return null;
+
   // Convención del backend: <dataDir>/meetings/<id>/<path relativo>.
-  const srcFor = (c: Capture): string => api.fileUrl(`${dataDir ?? ""}/meetings/${c.meetingId}/${c.path}`);
+  // Sin dataDir no se pide ningún asset (antes se colaba `/meetings/…`).
+  const srcFor = (c: Capture): string => api.fileUrl(`${dataDir}/meetings/${c.meetingId}/${c.path}`);
 
   return (
     <CapturesTab

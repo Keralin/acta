@@ -384,13 +384,19 @@ impl AppCore {
     }
 
     /// Borra filas y la carpeta (audio, capturas...). No se puede borrar la
-    /// reunión que se está grabando.
+    /// reunión que se está grabando. Si se estaba procesando, se cancela el
+    /// trabajo y se espera a que pare antes de borrar (sin marcarlo como fallo).
     pub async fn meeting_delete(&self, id: MeetingId) -> PortResult<()> {
         let snap = self.supervisor.snapshot().await?;
         if Self::recording_meeting(&snap.state) == Some(id) {
             return Err(PortError::InvalidInput("Para la grabación antes de borrarla.".into()));
         }
-        self.store.delete_meeting(id).await?;
+        // Cortar el procesado es best-effort: si no contesta, se borra igual.
+        let _ = self.supervisor.cancel_processing(id).await;
+        match self.store.delete_meeting(id).await {
+            Ok(()) | Err(PortError::NotFound(_)) => {}
+            Err(e) => return Err(e),
+        }
         match tokio::fs::remove_dir_all(self.layout.meeting_dir(id)).await {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

@@ -176,6 +176,19 @@ describe("MeetingDetailContainer", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("avisa de que el procesado se cancela al borrar y termina sin error", async () => {
+    const { controls, onBack } = setup((d) => {
+      d.meeting.status = "processing";
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Eliminar reunión" }));
+    const dialog = screen.getByRole("dialog", { name: "Eliminar reunión" });
+    expect(within(dialog).getByText("Se está procesando. Si la borras, se cancela.")).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Eliminar reunión" }));
+    await waitFor(() => expect(controls.state.meetings).toHaveLength(0));
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("muestra el error de borrado y permite reintentar sin salir de la reunión", async () => {
     const { api, controls, onBack } = setup();
     const remove = vi.spyOn(api, "meetingDelete").mockRejectedValueOnce({ message: "No se pudo eliminar el audio." });
