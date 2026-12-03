@@ -37,6 +37,9 @@ pub async fn detect_cli(shell: &Path, name: &str) -> PortResult<Option<DetectedC
 /// también esté en el PATH. Si falla, un shell de login (`-lc`).
 /// `$HOME`, `${HOME}` y `~` se expanden con `home`.
 pub async fn detect_cli_any(shell: &Path, name: &str, home: &Path) -> PortResult<Option<DetectedCli>> {
+    // Primero `command -v` (alias con env). Solo si responde algo que no es una
+    // ruta (p. ej. función de shell `opencode()`), se prueba `whence -p` en el
+    // mismo shell interactivo: así no se arranca otro zsh para todo el mundo.
     for (flag, timeout) in [("-ic", INTERACTIVE_SHELL_TIMEOUT), ("-lc", LOGIN_SHELL_TIMEOUT)] {
         let mut cmd = Command::new(shell);
         cmd.arg(flag).arg(format!("command -v {name}"));
@@ -50,8 +53,22 @@ pub async fn detect_cli_any(shell: &Path, name: &str, home: &Path) -> PortResult
         if !out.status.success() {
             continue;
         }
-        if let Some(d) = parse_command_v(&String::from_utf8_lossy(&out.stdout)) {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if let Some(d) = parse_command_v(&stdout) {
             return Ok(Some(expand_home(d, home)));
+        }
+        if flag == "-ic" && !stdout.trim().is_empty() {
+            let mut whence = Command::new(shell);
+            whence.arg(flag).arg(format!("whence -p {name}"));
+            match run_supervised(whence, None, timeout).await {
+                Ok(o) if o.status.success() => {
+                    if let Some(d) = parse_command_v(&String::from_utf8_lossy(&o.stdout)) {
+                        return Ok(Some(expand_home(d, home)));
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("{shell:?} {flag} (whence -p {name}): {e}"),
+            }
         }
     }
     Ok(None)
@@ -243,6 +260,23 @@ mod tests {
         let shell = fake_script(dir.path(), "zsh", "if [ \"$1\" = \"-ic\" ]; then exit 1; else echo /opt/y/codex; fi\n");
         let d = detect_cli_any(&shell, "codex", Path::new("/Users/e")).await.expect("ok").expect("found");
         assert_eq!(d.path, PathBuf::from("/opt/y/codex"));
+        assert!(d.env.is_empty());
+    }
+
+    /// Caso real: `~/.zshrc` envuelve `opencode` en una función de shell, así que
+    /// `command -v opencode` devuelve solo el nombre `opencode` y no una ruta.
+    /// `whence -p` salta la función y resuelve el binario real del PATH.
+    #[tokio::test]
+    #[cfg_attr(not(unix), ignore = "el binario falso es un script #!/bin/sh")]
+    async fn shell_function_wrapper_resolves_to_the_real_binary_via_whence() {
+        let dir = tempfile::tempdir().expect("dir");
+        let shell = fake_script(
+            dir.path(),
+            "zsh",
+            "case \"$2\" in\n  'command -v opencode') echo opencode ;;\n  'whence -p opencode') echo /Users/e/.opencode/bin/opencode ;;\n  *) exit 1 ;;\nesac\n",
+        );
+        let d = detect_cli_any(&shell, "opencode", Path::new("/Users/e")).await.expect("ok").expect("found");
+        assert_eq!(d.path, PathBuf::from("/Users/e/.opencode/bin/opencode"));
         assert!(d.env.is_empty());
     }
 

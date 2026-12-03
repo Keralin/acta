@@ -987,6 +987,10 @@ impl AppCore {
                         let listed = cli_models::list_models_cached(CliKind::Cursor, binary_path, extra_env, timeout).await;
                         ("cursorCli", listed.inspect_err(|e| tracing::warn!("cursor-agent models: {e}")).unwrap_or_default())
                     }
+                    ProviderKind::OpenCodeCli { binary_path, extra_env, .. } => {
+                        let listed = cli_models::list_models_cached(CliKind::OpenCode, binary_path, extra_env, timeout).await;
+                        ("opencodeCli", listed.inspect_err(|e| tracing::warn!("opencode models: {e}")).unwrap_or_default())
+                    }
                     ProviderKind::Anthropic { .. } => ("anthropic", vec![]),
                     ProviderKind::BuiltIn { .. } => {
                         let hw = match hardware_override {
@@ -1032,18 +1036,32 @@ impl AppCore {
 
     pub async fn llm_cli_detect(&self) -> PortResult<CliDetection> {
         // A la vez: cada uno arranca un `zsh -ic`, que con un `~/.zshrc` pesado tarda segundos.
-        let (claude, codex, cursor) = tokio::try_join!(
+        let (claude, codex, cursor, mut opencode) = tokio::try_join!(
             detect_cli_any(&self.shell, "claude", &self.home),
             detect_cli_any(&self.shell, "codex", &self.home),
             detect_cli_any(&self.shell, "cursor-agent", &self.home),
+            detect_cli_any(&self.shell, "opencode", &self.home),
         )?;
+        if opencode.is_none() {
+            let candidate = self.home.join(".opencode/bin/opencode");
+            if tokio::fs::metadata(&candidate).await.is_ok_and(|m| m.is_file()) {
+                opencode = Some(acta_llm::providers::detect::DetectedCli {
+                    path: candidate,
+                    env: std::collections::BTreeMap::new(),
+                });
+            }
+        }
+        let opencode_model = opencode.as_ref().and_then(|_| acta_llm::providers::opencode::resolve_default_model(&self.home));
         Ok(CliDetection {
             claude: claude.as_ref().map(|d| d.path.to_string_lossy().into_owned()),
             codex: codex.as_ref().map(|d| d.path.to_string_lossy().into_owned()),
             cursor: cursor.as_ref().map(|d| d.path.to_string_lossy().into_owned()),
+            opencode: opencode.as_ref().map(|d| d.path.to_string_lossy().into_owned()),
             claude_env: claude.map(|d| d.env).unwrap_or_default(),
             codex_env: codex.map(|d| d.env).unwrap_or_default(),
             cursor_env: cursor.map(|d| d.env).unwrap_or_default(),
+            opencode_env: opencode.map(|d| d.env).unwrap_or_default(),
+            opencode_model,
         })
     }
 
