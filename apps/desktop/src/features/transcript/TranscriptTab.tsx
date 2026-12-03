@@ -1,6 +1,6 @@
 import { Captions, Check, Pencil } from "lucide-react";
 import { useMemo, useState } from "react";
-import type { Speaker, Transcript } from "../../api";
+import type { Speaker, SpeakerNameSuggestion, Transcript } from "../../api";
 import { formatClock, speakerColor } from "../../shared/format";
 import { Highlight } from "../../shared/textSearch";
 import { FindBar } from "../../shared/ui/FindBar";
@@ -19,8 +19,37 @@ interface Props {
 
 const nameOf = (s: Speaker): string => s.displayName ?? s.label;
 
-function RenameForm({ speaker, names, onSave, onCancel }: { speaker: Speaker; names: string[]; onSave(name: string, remember: boolean): void; onCancel(): void }) {
-  const [value, setValue] = useState(nameOf(speaker));
+function suggestionsFor(speaker: Speaker, voiceprintNames: string[], others: string[]): SpeakerNameSuggestion[] {
+  const out: SpeakerNameSuggestion[] = [...(speaker.nameSuggestions ?? [])];
+  const seen = new Set(out.map((s) => s.name.trim().toLowerCase()));
+  const push = (name: string, evidence: string, source: string) => {
+    const n = name.trim();
+    if (!n || seen.has(n.toLowerCase())) return;
+    if (speaker.displayName && speaker.displayName.trim().toLowerCase() === n.toLowerCase() && source !== "transcript") return;
+    seen.add(n.toLowerCase());
+    out.push({ name: n, evidence, source });
+  };
+  if (speaker.displayName && speaker.nameEvidence) {
+    push(speaker.displayName, speaker.nameEvidence, "transcript");
+  }
+  for (const n of voiceprintNames) push(n, "voz recordada", "voiceprint");
+  for (const n of others) push(n, "usado en esta reunión", "history");
+  return out;
+}
+
+function RenameForm({
+  speaker,
+  suggestions,
+  onSave,
+  onCancel,
+}: {
+  speaker: Speaker;
+  suggestions: SpeakerNameSuggestion[];
+  onSave(name: string, remember: boolean): void;
+  onCancel(): void;
+}) {
+  const unnamed = !speaker.displayName;
+  const [value, setValue] = useState(unnamed ? "" : nameOf(speaker));
   const [remember, setRemember] = useState(true);
   const listId = `vp-${speaker.id}`;
   return (
@@ -31,10 +60,34 @@ function RenameForm({ speaker, names, onSave, onCancel }: { speaker: Speaker; na
         if (value.trim()) onSave(value.trim(), remember);
       }}
     >
-      <input role="combobox" aria-label="Nombre del hablante" aria-expanded="false" list={listId} value={value} onChange={(e) => setValue(e.target.value)} autoFocus />
+      {suggestions.length > 0 ? (
+        <ul className="rename-suggestions" aria-label="Nombres sugeridos">
+          {suggestions.map((s) => (
+            <li key={`${s.source}-${s.name}`}>
+              <button
+                type="button"
+                className="rename-suggestion"
+                onClick={() => setValue(s.name)}
+              >
+                <span className="rename-suggestion-name">{s.name}</span>
+                {s.evidence ? <span className="rename-suggestion-evidence muted">{s.evidence}</span> : null}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <input
+        role="combobox"
+        aria-label="Nombre del hablante"
+        aria-expanded={suggestions.length > 0}
+        list={listId}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        autoFocus
+      />
       <datalist id={listId}>
-        {names.map((n) => (
-          <option key={n} value={n} />
+        {suggestions.map((s) => (
+          <option key={`dl-${s.name}`} value={s.name} />
         ))}
       </datalist>
       <label className="check">
@@ -58,6 +111,7 @@ export function TranscriptTab({ transcript, voiceprintNames, currentMs, onSeek, 
   useFindShortcut(search.input);
   const index = new Map(transcript.speakers.map((s, i) => [s.id, i]));
   const byId = new Map(transcript.speakers.map((s) => [s.id, s]));
+  const namedOthers = transcript.speakers.filter((s) => !s.isMe && s.displayName).map((s) => s.displayName!);
 
   if (transcript.utterances.length === 0) {
     return <EmptyState icon={<Captions size={26} strokeWidth={1.7} />} title="Sin transcripción" hint="Aparecerá aquí cuando termine la transcripción." />;
@@ -71,13 +125,14 @@ export function TranscriptTab({ transcript, voiceprintNames, currentMs, onSeek, 
       <ul className="speakers" aria-label="Hablantes">
         {transcript.speakers.map((s, i) => {
           const suggested = !s.isMe && !s.confirmed && (s.nameSource === "voiceprint" || s.nameSource === "appUi" || s.nameSource === "transcript") && s.displayName;
+          const unnamed = !s.isMe && !s.displayName;
           return (
             <li key={s.id} className={`speaker-chip${editing === s.id ? " speaker-chip-editing" : ""}`}>
               <Avatar name={nameOf(s)} color={speakerColor(i)} size="sm" />
               {editing === s.id ? (
                 <RenameForm
                   speaker={s}
-                  names={voiceprintNames}
+                  suggestions={suggestionsFor(s, voiceprintNames, namedOthers.filter((n) => n !== s.displayName))}
                   onCancel={() => setEditing(null)}
                   onSave={(n, r) => {
                     onRename(s.id, n, r);
@@ -86,11 +141,18 @@ export function TranscriptTab({ transcript, voiceprintNames, currentMs, onSeek, 
                 />
               ) : (
                 <>
-                  <span className="speaker-name">{nameOf(s)}</span>
+                  {unnamed ? (
+                    <button type="button" className="speaker-name speaker-name-btn" onClick={() => setEditing(s.id)}>
+                      {nameOf(s)}
+                    </button>
+                  ) : (
+                    <span className="speaker-name">{nameOf(s)}</span>
+                  )}
                   {s.isMe ? <span className="speaker-me">tú</span> : null}
                   {suggested ? (
                     <span className="suggestion">
                       ¿Es {s.displayName}?
+                      {s.nameEvidence ? <span className="suggestion-evidence muted"> «{s.nameEvidence}»</span> : null}
                       <Button small capsule variant="primary" icon={<Check size={11} strokeWidth={2.8} aria-hidden />} aria-label={`Confirmar a ${s.displayName}`} onClick={() => onRename(s.id, s.displayName!, true)}>
                         Confirmar
                       </Button>

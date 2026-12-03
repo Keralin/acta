@@ -260,6 +260,14 @@ export interface GroupTitleSuggestion {
 /** `transcript` = deducido de lo dicho en la reunión ("Hola, soy Marta"). */
 export type NameSource = "me" | "user" | "appUi" | "voiceprint" | "transcript" | "generic";
 
+/** Candidato al renombrar: LLM, huella cercana o historial. */
+export interface SpeakerNameSuggestion {
+  name: string;
+  evidence: string;
+  /** `transcript` | `voiceprint` | `history`. */
+  source: string;
+}
+
 export interface Speaker {
   id: SpeakerId;
   meetingId: MeetingId;
@@ -271,6 +279,10 @@ export interface Speaker {
   nameSource: NameSource;
   confirmed: boolean;
   voiceprintId: VoiceprintId | null;
+  /** Cita que justifica un nombre deducido. */
+  nameEvidence?: string | null;
+  /** Otros candidatos al renombrar. */
+  nameSuggestions?: SpeakerNameSuggestion[];
 }
 
 export interface Utterance {

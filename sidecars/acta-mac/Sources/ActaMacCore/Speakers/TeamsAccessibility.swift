@@ -201,8 +201,50 @@ enum TeamsAX {
     }
 }
 
+/// Resumen de una lectura de Teams **sin nombres de personas** (solo conteos
+/// y flags). Va a `output.log` una vez por reunión y otra si algo pasa de no→sí.
+public struct SpeakersWatchDiag: Equatable, Sendable {
+    public var accessibility: Bool
+    public var windows: Int
+    public var nodes: Int
+    public var isMeeting: Bool
+    public var rosterRows: Int
+    public var sawActive: Bool
+
+    public init(accessibility: Bool, windows: Int, nodes: Int, isMeeting: Bool, rosterRows: Int, sawActive: Bool) {
+        self.accessibility = accessibility
+        self.windows = windows
+        self.nodes = nodes
+        self.isMeeting = isMeeting
+        self.rosterRows = rosterRows
+        self.sawActive = sawActive
+    }
+
+    /// Texto estable para tracing; nunca incluye nombres.
+    public var logMessage: String {
+        "speakers.watch: accesibilidad=\(accessibility ? "sí" : "no") ventanas=\(windows) nodos=\(nodes) reunión=\(isMeeting ? "sí" : "no") roster=\(rosterRows) activo=\(sawActive ? "sí" : "no")"
+    }
+
+    /// ¿Hay que volver a registrar? Primera vez, o un flag pasó de no a sí.
+    public func shouldLog(after previous: SpeakersWatchDiag?) -> Bool {
+        guard let previous else { return true }
+        if !previous.accessibility && accessibility { return true }
+        if !previous.isMeeting && isMeeting { return true }
+        if !previous.sawActive && sawActive { return true }
+        if previous.rosterRows == 0 && rosterRows > 0 { return true }
+        return false
+    }
+
+    public static func nodeCount(_ windows: [AXNode]) -> Int {
+        var n = 0
+        for w in windows { w.walk { _, _ in n += 1 } }
+        return n
+    }
+}
+
 /// speakers.watch: sondea el AX de Teams cada segundo y emite roster y
-/// hablante activo SOLO cuando cambian.
+/// hablante activo SOLO cuando cambian. Sin Accesibilidad, a los 30 s avisa
+/// una vez con `permissions.changed` (Rust → aviso de salud).
 public actor SpeakersService {
     private let output: Output
     private var task: Task<Void, Never>?
@@ -216,15 +258,30 @@ public actor SpeakersService {
             var lastRoster: [RosterEntry]?
             var lastActive: [String]?
             var lastDump = Date.distantPast
-            var warned = false
+            let started = Date()
+            var lastDiag: SpeakersWatchDiag?
+            var accessibilityHealthEmitted = false
             while !Task.isCancelled {
-                if AXSnapshot.isTrusted() {
+                let trusted = AXSnapshot.isTrusted()
+                if trusted {
                     let wins = AXSnapshot.windows(pid: a.pid)
                     if Date().timeIntervalSince(lastDump) > 30 {
                         AXSnapshot.dumpIfRequested(wins, tag: "teams")
                         lastDump = Date()
                     }
                     let r = TeamsAX.read(windows: wins)
+                    let diag = SpeakersWatchDiag(
+                        accessibility: true,
+                        windows: wins.count,
+                        nodes: SpeakersWatchDiag.nodeCount(wins),
+                        isMeeting: r.isMeeting,
+                        rosterRows: r.roster.count,
+                        sawActive: !r.activeSpeakers.isEmpty
+                    )
+                    if diag.shouldLog(after: lastDiag) {
+                        await output.log("info", diag.logMessage)
+                        lastDiag = diag
+                    }
                     if r.isMeeting {
                         if !r.roster.isEmpty, r.roster != lastRoster {
                             lastRoster = r.roster
@@ -238,9 +295,20 @@ public actor SpeakersService {
                             await output.emit(.speakersActive(SpeakersActiveEvent(pid: a.pid, names: r.activeSpeakers)))
                         }
                     }
-                } else if !warned {
-                    warned = true
-                    await output.log("warn", "speakers.watch: Accessibility not granted; no speaker names")
+                } else {
+                    let diag = SpeakersWatchDiag(
+                        accessibility: false, windows: 0, nodes: 0, isMeeting: false, rosterRows: 0, sawActive: false
+                    )
+                    if diag.shouldLog(after: lastDiag) {
+                        await output.log("warn", diag.logMessage)
+                        lastDiag = diag
+                    }
+                    // Una sola vez por reunión, a los 30 s: Rust lo convierte en
+                    // HealthIssue::PermissionMissing (comprobación del sidecar).
+                    if !accessibilityHealthEmitted, Date().timeIntervalSince(started) >= 30 {
+                        accessibilityHealthEmitted = true
+                        await output.emit(.permissionsChanged(PermissionsChangedEvent(kind: .accessibility, status: .denied)))
+                    }
                 }
                 try? await Task.sleep(for: .seconds(1))
             }

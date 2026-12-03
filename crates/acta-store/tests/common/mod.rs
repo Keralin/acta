@@ -58,6 +58,8 @@ pub fn speaker(n: u128, meeting: u128, label: &str, track: Track, is_me: bool) -
         name_source: if is_me { NameSource::Me } else { NameSource::Generic },
         confirmed: false,
         voiceprint_id: None,
+        name_evidence: None,
+        name_suggestions: vec![],
     }
 }
 

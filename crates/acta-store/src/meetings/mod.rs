@@ -71,6 +71,8 @@ fn require_meeting(conn: &Connection, id: MeetingId) -> PortResult<()> {
 }
 
 fn speaker_from_row(r: &Row<'_>) -> rusqlite::Result<Speaker> {
+    let suggestions_raw: String = r.get(11)?;
+    let name_suggestions = serde_json::from_str(&suggestions_raw).unwrap_or_default();
     Ok(Speaker {
         id: col_id(r, 0)?,
         meeting_id: col_id(r, 1)?,
@@ -82,6 +84,8 @@ fn speaker_from_row(r: &Row<'_>) -> rusqlite::Result<Speaker> {
         name_source: col_enum(r, 7)?,
         confirmed: col_bool(r, 8)?,
         voiceprint_id: col_id_opt(r, 9)?,
+        name_evidence: r.get(10)?,
+        name_suggestions,
     })
 }
 
@@ -89,7 +93,7 @@ fn load_transcript(conn: &Connection, id: MeetingId) -> PortResult<Transcript> {
     let mid = id.to_string();
     let speakers = conn
         .prepare(
-            "SELECT id,meeting_id,label,display_name,is_me,track,diarization_label,name_source,confirmed,voiceprint_id
+            "SELECT id,meeting_id,label,display_name,is_me,track,diarization_label,name_source,confirmed,voiceprint_id,name_evidence,name_suggestions
              FROM speakers WHERE meeting_id = ?1 ORDER BY rowid",
         )
         .and_then(|mut st| st.query_map([&mid], speaker_from_row)?.collect::<Result<Vec<_>, _>>())
@@ -594,11 +598,12 @@ impl MeetingStore for SqliteStore {
             tx.execute("DELETE FROM speakers WHERE meeting_id = ?1", [&mid]).map_err(sql_err)?;
             for s in &t.speakers {
                 tx.execute(
-                    "INSERT INTO speakers(id,meeting_id,label,display_name,is_me,track,diarization_label,name_source,confirmed,voiceprint_id)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                    "INSERT INTO speakers(id,meeting_id,label,display_name,is_me,track,diarization_label,name_source,confirmed,voiceprint_id,name_evidence,name_suggestions)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
                     params![
                         s.id.to_string(), mid, s.label, s.display_name, i64::from(s.is_me), enc(&s.track),
-                        s.diarization_label, enc(&s.name_source), i64::from(s.confirmed), s.voiceprint_id.map(|v| v.to_string())
+                        s.diarization_label, enc(&s.name_source), i64::from(s.confirmed), s.voiceprint_id.map(|v| v.to_string()),
+                        s.name_evidence, serde_json::to_string(&s.name_suggestions).unwrap_or_else(|_| "[]".into())
                     ],
                 )
                 .map_err(sql_err)?;

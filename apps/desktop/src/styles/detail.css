@@ -62,8 +62,14 @@
 .speaker-chip-editing { border-radius: 14px; padding: 6px 8px; }
 .speaker-name { font-weight: 600; padding-right: 3px; }
 .speaker-me { font-size: var(--t-caption); color: var(--fg-3); font-weight: 600; padding-right: 6px; }
-.suggestion { display: inline-flex; align-items: center; gap: 6px; font-size: var(--t-small); color: var(--fg-2); }
+.suggestion { display: inline-flex; align-items: center; gap: 6px; font-size: var(--t-small); color: var(--fg-2); flex-wrap: wrap; }
+.suggestion-evidence { font-style: italic; }
+.speaker-name-btn { border: 0; background: transparent; padding: 0; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
 .rename-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rename-suggestions { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; list-style: none; margin: 0; padding: 0; }
+.rename-suggestion { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; max-width: 220px; padding: 6px 10px; border: 0; border-radius: 10px; background: var(--bg-2, rgba(0,0,0,0.04)); font: inherit; text-align: left; cursor: pointer; }
+.rename-suggestion-name { font-weight: 600; }
+.rename-suggestion-evidence { font-size: var(--t-small); line-height: 1.3; }
 .check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--t-small); color: var(--fg-2); }
 .lines { list-style: none; margin: 0; padding: 10px 8px; }
 .lines li.turn:not(:first-child) { margin-top: 10px; }

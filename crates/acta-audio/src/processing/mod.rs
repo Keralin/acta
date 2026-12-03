@@ -189,7 +189,7 @@ pub fn active_spans(signals: &[SpeakerSignal], manifest: &SessionManifest) -> Ve
         .iter()
         .filter_map(|s| match s {
             SpeakerSignal::Active { names, at } => Some((*at, names)),
-            SpeakerSignal::Roster { .. } => None,
+            SpeakerSignal::Roster { .. } | SpeakerSignal::AccessibilityMissing { .. } => None,
         })
         .collect();
     let end_of_media = manifest_duration(manifest);
@@ -436,7 +436,7 @@ impl DefaultPipeline {
             .iter()
             .filter_map(|s| match s {
                 SpeakerSignal::Roster { participants, .. } => Some(participants),
-                SpeakerSignal::Active { .. } => None,
+                SpeakerSignal::Active { .. } | SpeakerSignal::AccessibilityMissing { .. } => None,
             })
             .flatten()
             .filter(|p| !p.is_self && !p.name.trim().is_empty())
@@ -451,7 +451,7 @@ impl DefaultPipeline {
             .iter()
             .filter_map(|s| match s {
                 SpeakerSignal::Roster { participants, .. } => Some(participants),
-                SpeakerSignal::Active { .. } => None,
+                SpeakerSignal::Active { .. } | SpeakerSignal::AccessibilityMissing { .. } => None,
             })
             .flatten()
             .filter(|p| p.is_self)
@@ -463,18 +463,27 @@ impl DefaultPipeline {
         self_names.retain(|n| !n.trim().is_empty());
 
         let mut voiceprints = HashMap::new();
+        // Candidatos bajo el umbral de casado (para la UI de renombrar); no se
+        // aplican solos. El umbral de aplicación no se toca (sin datos de calibración).
+        let mut soft_voiceprints: HashMap<String, (String, String)> = HashMap::new();
         if let Some(d) = &diarization {
             let min = self.settings.transcription.voiceprint_min_similarity_pct as f32 / 100.0;
+            // Solo para sugerir en la UI; el umbral de aplicación (`min`) no se toca.
+            let soft_min = (min - 0.20).max(0.50);
             for s in d.speakers.iter().filter(|s| !s.embedding.is_empty()) {
-                match self.voiceprints.nearest_voiceprint(&s.embedding, &d.embedding_model, min).await {
-                    Ok(Some((vp, _))) => {
+                match self.voiceprints.nearest_voiceprint(&s.embedding, &d.embedding_model, soft_min).await {
+                    Ok(Some((vp, sim))) if sim >= min => {
                         voiceprints.insert(s.label.clone(), (vp.id, vp.display_name));
+                    }
+                    Ok(Some((vp, _))) => {
+                        soft_voiceprints.insert(s.label.clone(), (vp.display_name, "huella parecida (bajo el umbral)".into()));
                     }
                     Ok(None) => {}
                     Err(e) => tracing::warn!("búsqueda de huella fallida: {e}"),
                 }
             }
         }
+        let history_names = self.known_speaker_names().await;
         let previous = self.store.get_transcript(id).await?;
         let levels = self.track_levels(id).await;
         // Sin manifiesto o sin señal de Teams no hay tramos silenciados.
@@ -496,8 +505,75 @@ impl DefaultPipeline {
             },
         );
         self.clean_with_llm(&mut transcript).await;
-        self.names_from_conversation(&mut transcript, self_names, participants).await;
+        self.names_from_conversation(&mut transcript, self_names, participants.clone()).await;
+        self.attach_rename_suggestions(&mut transcript, soft_voiceprints, &participants, &history_names);
         self.store.save_transcript(transcript).await
+    }
+
+    async fn known_speaker_names(&self) -> Vec<String> {
+        match self.voiceprints.list_voiceprints().await {
+            Ok(list) => {
+                let mut names: Vec<String> = list.into_iter().map(|v| v.display_name).collect();
+                names.sort_by_key(|a| a.to_lowercase());
+                names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+                names
+            }
+            Err(e) => {
+                tracing::warn!("no se pudieron listar nombres recordados: {e}");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Candidatos para renombrar a mano: huella bajo umbral, participantes y
+    /// nombres ya recordados. No aplica el nombre; solo rellena sugerencias.
+    fn attach_rename_suggestions(
+        &self,
+        transcript: &mut Transcript,
+        soft_voiceprints: HashMap<String, (String, String)>,
+        participants: &[String],
+        history: &[String],
+    ) {
+        use acta_core::transcription::SpeakerNameSuggestion;
+        let norm = |s: &str| s.trim().to_lowercase();
+        let taken: std::collections::HashSet<String> = transcript
+            .speakers
+            .iter()
+            .filter_map(|s| s.display_name.as_deref().map(norm))
+            .collect();
+        for s in transcript.speakers.iter_mut().filter(|s| !s.is_me) {
+            let mut out = s.name_suggestions.clone();
+            let push = |out: &mut Vec<SpeakerNameSuggestion>, name: &str, evidence: &str, source: &str| {
+                let n = name.trim();
+                if n.is_empty() || taken.contains(&norm(n)) || out.iter().any(|x| norm(&x.name) == norm(n)) {
+                    return;
+                }
+                if s.display_name.as_deref().is_some_and(|d| norm(d) == norm(n)) {
+                    return;
+                }
+                out.push(SpeakerNameSuggestion { name: n.to_owned(), evidence: evidence.to_owned(), source: source.into() });
+            };
+            if let Some(label) = s.diarization_label.as_deref()
+                && let Some((name, evidence)) = soft_voiceprints.get(label)
+            {
+                push(&mut out, name, evidence, "voiceprint");
+            }
+            for p in participants {
+                push(&mut out, p, "participante de la reunión", "history");
+            }
+            for h in history {
+                push(&mut out, h, "usado en reuniones anteriores", "history");
+            }
+            if let (Some(name), Some(ev)) = (s.display_name.clone(), s.name_evidence.clone())
+                && s.name_source == NameSource::Transcript
+            {
+                // El propio nombre deducido también como chip al confirmar.
+                if !out.iter().any(|x| norm(&x.name) == norm(&name)) {
+                    out.insert(0, SpeakerNameSuggestion { name, evidence: ev, source: "transcript".into() });
+                }
+            }
+            s.name_suggestions = out;
+        }
     }
 
     /// Pasada del LLM sobre el texto de cada intervención (jerga mal oída con el
@@ -605,12 +681,24 @@ impl DefaultPipeline {
                 .iter()
                 .any(|s| s.id != g.speaker_id && s.display_name.as_deref().is_some_and(|d| norm(d) == norm(&name)));
             if taken {
+                // Nombre válido pero ya de otro: queda como sugerencia del LLM.
+                if let Some(s) = transcript.speakers.iter_mut().find(|s| s.id == g.speaker_id) {
+                    let ev = g.evidence.clone();
+                    if !s.name_suggestions.iter().any(|x| norm(&x.name) == norm(&name)) {
+                        s.name_suggestions.push(acta_core::transcription::SpeakerNameSuggestion {
+                            name,
+                            evidence: ev,
+                            source: "transcript".into(),
+                        });
+                    }
+                }
                 continue;
             }
             if let Some(s) = transcript.speakers.iter_mut().find(|s| s.id == g.speaker_id && s.name_source == NameSource::Generic) {
                 tracing::info!(meeting_id = %transcript.meeting_id, label = %s.label, evidence = %g.evidence, "nombre deducido de la conversación");
                 s.display_name = Some(name);
                 s.name_source = NameSource::Transcript;
+                s.name_evidence = Some(g.evidence);
             }
         }
     }

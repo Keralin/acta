@@ -21,7 +21,7 @@ export const PERMISSION_WHY: Record<PermissionKind, string> = {
   microphone: "Para grabar tu voz.",
   systemAudio: "Para grabar la voz de los demás.",
   screenRecording: "Para las capturas de la pantalla compartida.",
-  accessibility: "Para ver en Teams quién está hablando y poner nombres en el transcript.",
+  accessibility: "Para ver en Teams quién está hablando y poner nombres en el transcript. Tras actualizar, si no funciona: quita acta de la lista con «−» y vuelve a añadirla (la app no va firmada).",
   automation: "Para saber si la pestaña del navegador es una llamada de Meet.",
 };
 export const PERMISSION_REQUIRED: Record<PermissionKind, boolean> = {
@@ -99,7 +99,7 @@ export function PermissionsSection({ permissions, onRequest, onOpen, onRefresh, 
             </li>
           ))}
         </ul>
-        <p className="group-foot">El estado se actualiza solo al volver de Ajustes del Sistema. Algunos permisos (grabación de pantalla) piden reiniciar acta para aplicarse.</p>
+        <p className="group-foot">El estado se actualiza solo al volver de Ajustes del Sistema. Algunos permisos (grabación de pantalla) piden reiniciar acta para aplicarse. Tras actualizar acta, macOS a veces guarda el permiso de la versión anterior: quita acta de la lista con «−» y vuelve a añadirla (la app no va firmada).</p>
       </div>
       <div className="cluster">
         <Button small capsule icon={<RotateCw size={12} strokeWidth={2.2} aria-hidden />} onClick={onRefresh}>

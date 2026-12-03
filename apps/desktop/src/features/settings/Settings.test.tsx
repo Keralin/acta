@@ -657,6 +657,9 @@ describe("SettingsContainer", () => {
     expect(req).toHaveBeenCalledWith("screenRecording");
     await userEvent.click(within(screenRec).getByRole("button", { name: "Abrir Ajustes del Sistema" }));
     expect(open).toHaveBeenCalledWith("screenRecording");
+    const ax = within(section).getByRole("listitem", { name: "Accesibilidad" });
+    expect(within(ax).getByText(/quita acta de la lista/i)).toBeInTheDocument();
+    expect(section).toHaveTextContent(/no va firmada/i);
   });
 
   describe("permisos al día", () => {

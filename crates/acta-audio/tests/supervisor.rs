@@ -516,6 +516,27 @@ async fn cancelling_a_pending_job_removes_it_without_running_it() {
 }
 
 #[tokio::test]
+async fn teams_without_accessibility_raises_a_health_warning_once() {
+    use acta_core::permissions::PermissionKind;
+    use acta_core::recording::HealthIssue;
+    let rig = Rig::new();
+    let h = start(&rig, Settings::default()).await;
+    let mut rx = h.subscribe();
+    let id = detect_and_accept(&rig, &h, &mut rx).await;
+    rig.speakers.push(SpeakerSignal::AccessibilityMissing { at: T0.plus_ms(30_000) });
+    let ev = wait_for(&mut rx, |e| {
+        matches!(e, SupervisorEvent::Health(w) if !w.cleared && w.issue == HealthIssue::PermissionMissing { permission: PermissionKind::Accessibility })
+    })
+    .await;
+    let SupervisorEvent::Health(w) = ev else { panic!() };
+    assert!(w.message.contains("acta no puede ver los nombres de Teams: falta Accesibilidad"), "{}", w.message);
+    // No se escribe en speakers.jsonl.
+    let path = rig.layout.live_speakers_path(id);
+    assert!(!path.exists() || std::fs::read_to_string(&path).unwrap().is_empty());
+    let _ = h;
+}
+
+#[tokio::test]
 async fn invalid_actions_are_rejected_without_changing_state() {
     let rig = Rig::new();
     let h = start(&rig, Settings::default()).await;

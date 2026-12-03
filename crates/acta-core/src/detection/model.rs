@@ -105,14 +105,22 @@ pub enum SpeakerSignal {
     },
     /// Hablante(s) activo(s) según la UI. Lista vacía = nadie habla.
     Active { names: Vec<String>, at: UnixMs },
+    /// El sidecar lleva ≥ 30 s sin Accesibilidad en una reunión de Teams.
+    /// No se guarda en `speakers.jsonl`: solo dispara el aviso de salud.
+    AccessibilityMissing { at: UnixMs },
 }
 
 impl SpeakerSignal {
     /// Instante (pared) en que el sidecar vio la señal.
     pub fn at(&self) -> UnixMs {
         match self {
-            Self::Roster { at, .. } | Self::Active { at, .. } => *at,
+            Self::Roster { at, .. } | Self::Active { at, .. } | Self::AccessibilityMissing { at } => *at,
         }
+    }
+
+    /// ¿Va a `live/speakers.jsonl`? El aviso de Accesibilidad no: no es roster.
+    pub fn persist(&self) -> bool {
+        !matches!(self, Self::AccessibilityMissing { .. })
     }
 }
 
@@ -138,5 +146,12 @@ mod tests {
         };
         let back: SpeakerSignal = serde_json::from_str(&serde_json::to_string(&sig).unwrap()).unwrap();
         assert_eq!(back, sig);
+    }
+
+    #[test]
+    fn accessibility_missing_is_not_persisted_to_speakers_jsonl() {
+        let missing = SpeakerSignal::AccessibilityMissing { at: UnixMs(1) };
+        assert!(!missing.persist());
+        assert!(SpeakerSignal::Active { names: vec![], at: UnixMs(1) }.persist());
     }
 }
