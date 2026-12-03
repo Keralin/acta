@@ -75,8 +75,11 @@ public enum Log {
     public static func warn(_ message: String) { line("WARN", message) }
     public static func error(_ message: String) { line("ERROR", message) }
 
-    private static func line(_ level: String, _ message: String) {
-        FileHandle.standardError.write(Data("[acta-mac] \(level) \(message)\n".utf8))
+    /// `write(contentsOf:)` y no `write(_:)`: si la app ya se cerró, el pipe está
+    /// roto y `write(_:)` lanza una excepción de Objective-C que tumba el proceso
+    /// (macOS avisaba de que «acta se cerró inesperadamente» al salir).
+    static func line(_ level: String, _ message: String, to handle: FileHandle = .standardError) {
+        try? handle.write(contentsOf: Data("[acta-mac] \(level) \(message)\n".utf8))
     }
 }
 
