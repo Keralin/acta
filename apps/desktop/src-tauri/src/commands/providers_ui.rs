@@ -31,11 +31,14 @@ pub async fn llm_list_models(
     models::list_models(&base_url, key.as_deref(), LIST_TIMEOUT).await.map_err(ApiError::from)
 }
 
-/// Modelos que la cuenta de Cursor permite usar (`cursor-agent models`).
+/// Modelos de un CLI (`claudeCli` aliases / `codex debug models` / `cursor-agent models`).
 /// Recibe la ruta de la tarjeta para que funcione antes de guardar.
 #[tauri::command]
-pub async fn llm_list_cursor_models(binary_path: PathBuf, extra_env: BTreeMap<String, String>) -> ApiResult<Vec<String>> {
-    acta_llm::providers::cursor::list_models(&binary_path, &extra_env, LIST_TIMEOUT).await.map_err(ApiError::from)
+pub async fn llm_list_cli_models(kind: String, binary_path: PathBuf, extra_env: BTreeMap<String, String>) -> ApiResult<Vec<String>> {
+    let kind = acta_llm::providers::cli_models::CliKind::parse(&kind).map_err(ApiError::from)?;
+    acta_llm::providers::cli_models::list_models(kind, &binary_path, &extra_env, LIST_TIMEOUT)
+        .await
+        .map_err(ApiError::from)
 }
 
 /// Ollama y LM Studio en sus puertos por defecto, con sus modelos.

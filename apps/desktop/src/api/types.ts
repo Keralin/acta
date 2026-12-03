@@ -762,6 +762,8 @@ export interface ModelStatus {
   name: string;
   downloaded: boolean;
   bytes: number | null;
+  /** Id de producto (`parakeet-tdt-0.6b-v3`, …). */
+  modelId?: string | null;
 }
 
 export interface UserIdentity {

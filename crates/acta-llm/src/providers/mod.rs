@@ -8,6 +8,7 @@
 
 pub mod anthropic;
 pub mod claude;
+pub mod cli_models;
 pub mod codex;
 pub mod common;
 pub mod cursor;

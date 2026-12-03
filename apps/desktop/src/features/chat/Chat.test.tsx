@@ -307,7 +307,7 @@ describe("selector de modelo", () => {
     expect(t).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(t);
     expect(t).toHaveAttribute("aria-expanded", "true");
-    for (const name of ["Claude Code (CLI) · sonnet", "Claude Code (CLI) · opus", "Claude Code (CLI) · haiku", "NaN Builders · deepseek-v4-pro", "NaN Builders · qwen-max"]) {
+    for (const name of ["Claude Code (CLI) · sonnet", "Claude Code (CLI) · opus", "Claude Code (CLI) · haiku", "Claude Code (CLI) · fable", "NaN Builders · deepseek-v4-pro", "NaN Builders · qwen-max"]) {
       expect(await screen.findByRole("option", { name })).toBeInTheDocument();
     }
     expect(within(screen.getByRole("group", { name: "Claude Code (CLI)" })).getByText("por defecto")).toBeInTheDocument();
@@ -317,6 +317,9 @@ describe("selector de modelo", () => {
   it("un proveedor sin lista de modelos ofrece «Su modelo por defecto»", async () => {
     const mock = createMockApi();
     mock.controls.state.settings.llm.providers.push({ id: "codex", label: "Codex", enabled: true, kind: { type: "codexCli", binaryPath: "/usr/bin/codex", model: null, extraEnv: {} }, timeoutS: 600 });
+    vi.spyOn(mock.api, "llmProvidersAvailable").mockResolvedValue([
+      { providerId: "codex", label: "Codex", kind: "codexCli", models: [], defaultModel: null, isDefault: false, defaultFor: [] },
+    ]);
     mount(mock);
     await pick("Codex · Su modelo por defecto");
     await waitFor(async () => expect(await trigger()).toHaveTextContent("Codex"));
@@ -408,7 +411,7 @@ describe("selector de modelo", () => {
     await openPicker();
     const filter = await screen.findByRole("combobox", { name: "Filtrar modelos" });
     expect(filter).toHaveFocus();
-    expect(screen.getAllByRole("option")).toHaveLength(44);
+    expect(screen.getAllByRole("option")).toHaveLength(45);
     await userEvent.type(filter, "QWEN");
     expect(screen.getAllByRole("option").map((o) => o.getAttribute("aria-label"))).toEqual(["NaN Builders · qwen-max"]);
     await userEvent.keyboard("{Enter}");

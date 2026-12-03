@@ -42,7 +42,7 @@
 //! | `settings_update` | `{ settings }` | `Settings` |
 //! | `llm_provider_test` | `{ providerId }` | `ProviderTestResult` |
 //! | `llm_cli_detect` | — | `CliDetection` |
-//! | `llm_list_cursor_models` | `{ binaryPath, extraEnv }` | `string[]` (`cursor-agent models`: los de la cuenta) |
+//! | `llm_list_cli_models` | `{ kind, binaryPath, extraEnv }` | `string[]` (`claudeCli` aliases / `codex debug models` / `cursor-agent models`) |
 //! | `secret_set` | `{ providerId, value }` | `SecretRef` (Llavero; nunca se guarda en SQLite) |
 //! | `secret_delete` | `{ providerId }` | `null` |
 //! | `local_llm_status` | — | `LocalLlmStatus` (hardware, runtime, niveles y recomendación) |
@@ -129,7 +129,7 @@ pub mod command_names {
     pub const LAUNCH_AT_LOGIN_GET: &str = "launch_at_login_get";
     pub const LAUNCH_AT_LOGIN_SET: &str = "launch_at_login_set";
     pub const LLM_LIST_MODELS: &str = "llm_list_models";
-    pub const LLM_LIST_CURSOR_MODELS: &str = "llm_list_cursor_models";
+    pub const LLM_LIST_CLI_MODELS: &str = "llm_list_cli_models";
     pub const LLM_DETECT_LOCAL: &str = "llm_detect_local";
     pub const OPEN_EXTERNAL_URL: &str = "open_external_url";
     pub const MEETING_EXPORT_TRANSCRIPT: &str = "meeting_export_transcript";
@@ -224,6 +224,9 @@ pub struct ModelStatus {
     pub name: String,
     pub downloaded: bool,
     pub bytes: Option<u64>,
+    /// Id de producto (`parakeet-tdt-0.6b-v3`, …). Vacío en respuestas viejas.
+    #[serde(default)]
+    pub model_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,4 +236,17 @@ pub struct AppInfo {
     pub data_dir: String,
     pub sidecar_version: Option<String>,
     pub macos_version: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_status_accepts_payloads_without_model_id() {
+        let m: ModelStatus = serde_json::from_str(r#"{"name":"asr","downloaded":true,"bytes":1}"#).expect("old");
+        assert_eq!(m.model_id, None);
+        let m: ModelStatus = serde_json::from_str(r#"{"name":"asr","downloaded":true,"bytes":null,"modelId":"parakeet-tdt-0.6b-v3"}"#).expect("new");
+        assert_eq!(m.model_id.as_deref(), Some("parakeet-tdt-0.6b-v3"));
+    }
 }

@@ -9,6 +9,13 @@ export const MODEL_LABEL: Record<string, string> = {
   diarizer: "Separar hablantes",
   vad: "Detección de voz",
 };
+/** Id de producto del backend → nombre legible (un solo mapa). */
+export const MODEL_PRODUCT: Record<string, string> = {
+  "parakeet-tdt-0.6b-v3": "Parakeet TDT 0.6B v3 · NVIDIA",
+  "speaker-diarization": "pyannote community-1 · FluidAudio",
+  "silero-vad": "Silero VAD",
+};
+export const modelProductName = (m: ModelStatus): string | null => (m.modelId ? (MODEL_PRODUCT[m.modelId] ?? null) : null);
 export const MODEL_WHAT: Record<string, string> = {
   asr: "Convierte el audio en texto.",
   diarizer: "Distingue quién habla en cada momento.",
@@ -60,6 +67,7 @@ export function ModelsSection({ models, downloads, onDownload, error, onRetry }:
                 <span className="row-text">
                   <span className="row-label">{label}</span>
                   <span className="row-hint">{MODEL_WHAT[m.name] ?? "Modelo local."}</span>
+                  {modelProductName(m) ? <span className="row-hint">{modelProductName(m)}</span> : null}
                   {running ? (
                     <span className="model-progress">
                       <ProgressBar fraction={d.fraction} label={`Descargando ${label}`} />
