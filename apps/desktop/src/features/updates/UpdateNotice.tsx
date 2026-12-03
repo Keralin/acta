@@ -23,6 +23,22 @@ function CopyCmd({ text }: { text: string }) {
   );
 }
 
+/** acta no va firmada: para macOS cada versión es otra app y olvida los permisos. */
+export function PermissionsAfterUpdate() {
+  return (
+    <div className="update-permissions">
+      <p className="muted">Después de actualizar, macOS te hará dar los permisos otra vez:</p>
+      <ol>
+        <li>Abre Ajustes del Sistema › Privacidad y seguridad › Accesibilidad.</li>
+        <li>Selecciona acta, quítala con «−» y vuelve a añadirla con «+».</li>
+        <li>Haz lo mismo en Grabación de pantalla, si la usas.</li>
+        <li>Cierra acta y ábrela otra vez.</li>
+      </ol>
+      <p className="muted">Tus reuniones no se tocan.</p>
+    </div>
+  );
+}
+
 export function UpdateHowTo({ homebrew }: { homebrew: boolean }) {
   if (homebrew) {
     return (
@@ -30,12 +46,14 @@ export function UpdateHowTo({ homebrew }: { homebrew: boolean }) {
         <p className="muted">Como la instalaste con Homebrew:</p>
         <code className="path selectable update-cmd">{BREW_UPGRADE}</code>
         <CopyCmd text={BREW_UPGRADE} />
+        <PermissionsAfterUpdate />
       </div>
     );
   }
   return (
     <div className="update-howto">
       <p className="muted">Descarga la última versión desde GitHub y sustituye acta.app en Aplicaciones.</p>
+      <PermissionsAfterUpdate />
     </div>
   );
 }

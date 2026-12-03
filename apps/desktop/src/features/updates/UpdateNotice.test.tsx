@@ -76,6 +76,13 @@ describe("UpdateNotice", () => {
 });
 
 describe("UpdateHowTo", () => {
+  it.each([true, false])("avisa de que hay que volver a dar los permisos (Homebrew: %s)", (homebrew) => {
+    render(<UpdateHowTo homebrew={homebrew} />);
+    expect(screen.getByText(/dar los permisos otra vez/)).toBeInTheDocument();
+    expect(screen.getByText(/quítala con «−» y vuelve a añadirla/)).toBeInTheDocument();
+    expect(screen.getByText(/Tus reuniones no se tocan/)).toBeInTheDocument();
+  });
+
   it("copia el comando de Homebrew", async () => {
     const user = userEvent.setup();
     render(<UpdateHowTo homebrew />);

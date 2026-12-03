@@ -85,6 +85,17 @@ acta is not signed or notarized, because the project has no Apple Developer acco
 - System Settings › Privacy & Security › **Open Anyway**, or
 - in a terminal: `xattr -dr com.apple.quarantine /Applications/acta.app`
 
+### After updating: permissions
+
+acta isn't signed, so macOS treats each new version as a different app and forgets its permissions. After updating:
+
+1. Open System Settings › Privacy & Security › **Accessibility**.
+2. Select acta, remove it with **−** and add it back with **+**. Turning it off and on isn't enough.
+3. Do the same in **Screen Recording**, if you use captures.
+4. Quit acta and open it again. If it asks for microphone or system audio, allow it.
+
+Your meetings and settings aren't touched.
+
 ### Build from source
 
 If you'd rather build it yourself, a single script does it in a few minutes.

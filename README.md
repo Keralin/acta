@@ -85,6 +85,17 @@ acta no está firmada ni notarizada, porque el proyecto no tiene cuenta de Apple
 - Ajustes del Sistema › Privacidad y seguridad › **Abrir igualmente**, o
 - en terminal: `xattr -dr com.apple.quarantine /Applications/acta.app`
 
+### Después de actualizar: permisos
+
+acta no va firmada, así que para macOS cada versión nueva es otra app y olvida los permisos. Tras actualizar:
+
+1. Abre Ajustes del Sistema › Privacidad y seguridad › **Accesibilidad**.
+2. Selecciona acta, quítala con **−** y vuelve a añadirla con **+**. Desactivarla y activarla no basta.
+3. Haz lo mismo en **Grabación de pantalla**, si usas las capturas.
+4. Cierra acta y ábrela otra vez. Si pide micrófono o audio del sistema, acéptalo.
+
+Tus reuniones y ajustes no se tocan.
+
 ### Compilar desde el código
 
 Si prefieres compilarla tú, un solo script lo hace en unos minutos.
