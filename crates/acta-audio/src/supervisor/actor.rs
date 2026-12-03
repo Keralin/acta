@@ -412,7 +412,13 @@ impl Actor {
                     }
                     if let Some(session) = &r.live_session {
                         let at = lock(&r.core).wall_to_media(signal.at());
-                        session.on_speaker_signal(&signal, at.0);
+                        let renamed = session.on_speaker_signal(&signal, at.0);
+                        if !renamed.is_empty() {
+                            self.emit(SupervisorEvent::LiveTranscript(acta_core::api::LiveTranscript {
+                                session_id: session.meeting_id,
+                                segments: renamed,
+                            }));
+                        }
                     }
                 }
             }
@@ -1054,7 +1060,7 @@ impl Actor {
                 Err(e) => tracing::warn!("sin importar recortes del portapapeles: {e}"),
             }
         }
-        if let (Some(session), Some(asr)) = (live_session, self.ports.live_asr.clone()) {
+        if let (Some(session), Some(asr)) = (live_session.clone(), self.ports.live_asr.clone()) {
             let lang = acta_core::settings::language::asr_hint(&s.transcription.language);
             let tx = self.tx.clone();
             let on_update = move |u: crate::live::LiveUpdate| {
@@ -1076,6 +1082,30 @@ impl Actor {
                 }
                 Err(e) => tracing::warn!("sin previsualización en vivo: {e}"),
             }
+        }
+        // Diarización en vivo (tarea aparte; abort al parar). No bloquea ASR.
+        if s.transcription.diarization
+            && let (Some(session), Some(diarizer)) = (live_session, self.ports.live_diarizer.clone())
+        {
+            let min = s.transcription.voiceprint_min_similarity_pct as f32 / 100.0;
+            let cfg = crate::live::diarize::LiveDiarizeConfig {
+                min_similarity: min,
+                ..crate::live::diarize::LiveDiarizeConfig::default()
+            };
+            let tx = self.tx.clone();
+            let on_update = move |u: crate::live::LiveUpdate| {
+                let _ = tx.send(Msg::LiveTranscript { gen_id, transcript: u.transcript });
+            };
+            let task = crate::live::diarize::run(
+                session,
+                diarizer,
+                self.ports.layout.clone(),
+                cfg,
+                Vec::new(),
+                self.ports.voiceprints.clone(),
+                on_update,
+            );
+            rec.tasks.push(tokio::spawn(task));
         }
         self.rec = Some(rec);
         self.emit(SupervisorEvent::MeetingUpdated(MeetingUpdated {

@@ -261,6 +261,17 @@ Solo cuentan las apps de `Settings.detection.rules` (lista blanca), así que Typ
 
 Durante la grabación, el supervisor guarda las `SpeakerSignal` (roster y hablante activo) en `meetings/<id>/live/speakers.jsonl` para usarlas en el paso de nombres.
 
+### 6.3 Diarización en vivo (pista system)
+
+Mientras se graba (y solo si `transcription.diarization` y hay `live_asr`), una tarea aparte (`acta-audio::live::diarize`) etiqueta a quién habla en system **sin depender de Teams**:
+
+- Cada ~15 s, si hay audio nuevo con voz, escribe un WAV temporal (`live/diarize-win.wav`) con los últimos 5 min de system (anillo propio: el `LiveTap` tira lo confirmado del ASR).
+- Llama al mismo puerto `Diarizer` que el procesado final. Casa etiquetas efímeras con hablantes estables de la sesión por coseno de embedding (umbral = `voiceprintMinSimilarityPct`) y por solape temporal en la zona común. Orden de aparición → «Hablante 1», «Hablante 2»…
+- Nombre: huella guardada (mismos umbrales que §6.4) o, con **prioridad**, Active/Roster de Teams por solape (`LiveSession::on_speaker_signal`).
+- Cada `LiveSegment` de system toma el hablante con más solape; hasta entonces «otros». Al conocerse se reemite el **mismo id** por `live:transcript`.
+- Carga: si una pasada tarda > 20 % del intervalo, se dobla (máx. 60 s). Nunca dos a la vez. 3 fallos seguidos → se apaga con `warn`. Al parar, `abort` de la tarea (no retrasa audio/ASR/watchdog).
+- Idioma fijo ≠ inglés: el filtro de muletillas de baja energía (`filter_live_fillers`) también aplica a system; en el procesado final, `ShortFiller` en system es `Redecode` (nunca `Drop`).
+
 ### 6.4 Fusión del transcript
 
 - Pista `mic`: hablante "Yo" (`is_me`, `name_source = me`).
@@ -543,7 +554,7 @@ WP6 es ahora dueño de la integración y de los contratos. Cambios hechos (Rust,
 | `library::SearchIndex` | `remove_meeting` → `unindex_meeting`; `stale_meetings()` | Choque de nombres con `GroupStore::remove_meeting`; reindexar reuniones cuyo embedding falló |
 | `library::MeetingStore` | `save_screen_shares`, `get_capture` | Timeline con `screenShare`; borrar el fichero de una captura |
 | `screen::ScreenShare` | Nuevo `{start, end?, presenter?}` en tiempo media | Timeline |
-| `layout` | `live/screen.jsonl`, `transcript/segments-<track>.json`, `transcript/diarization-result.json`, `llm/minutes.json`, `capture_rel_path` | Cachés del pipeline para reprocesar pasos sueltos |
+| `layout` | `live/screen.jsonl`, `live/diarize-win.wav`, `transcript/segments-<track>.json`, `transcript/diarization-result.json`, `llm/minutes.json`, `capture_rel_path` | Cachés del pipeline / ventana de diarización en vivo |
 | store (migración `0002`) | `meetings.title_edited`, `meetings.index_stale`, tabla `screen_shares`; `save_minutes` aplica `suggested_title` si el usuario no editó el título y conserva `done` de tareas con el mismo texto | WP2 |
 | `Protocol.swift` / `protocol.rs` | `init` públicos en todos los structs (adiós a `Wire.make`); constante `speakerEmbeddingModel` / `SPEAKER_EMBEDDING_MODEL` = `fluidaudio-wespeaker-community1-256` | WP4 |
 | `SegmentWriter` | `manifest()`, `recorded_ms()`, `meeting_id()`. Al reanudar ya rebasaba el origen de `pts_us` (sin rellenar el salto): test de regresión añadido | WP4 |

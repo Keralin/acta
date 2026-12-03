@@ -135,6 +135,10 @@ impl DataLayout {
     pub fn live_window_wav(&self, id: MeetingId, track: Track) -> PathBuf {
         self.meeting_dir(id).join("live").join(format!("win-{}.wav", track.as_str()))
     }
+    /// Ventana deslizante de la pista system para diarizar en vivo.
+    pub fn live_diarize_wav(&self, id: MeetingId) -> PathBuf {
+        self.meeting_dir(id).join("live").join("diarize-win.wav")
+    }
     /// Caché del pipeline: segmentos ASR de una pista (`Vec<AsrSegment>`).
     pub fn asr_cache_json(&self, id: MeetingId, track: Track) -> PathBuf {
         self.transcript_dir(id)

@@ -245,6 +245,8 @@ impl DefaultPipeline {
         }
         // `auto` (o un idioma que el transcriptor no conoce): que lo detecte él.
         let language = acta_core::settings::language::asr_hint(&self.settings.transcription.language);
+        // Si la app se cerró a media pasada de la diarización en vivo.
+        crate::live::diarize::remove_temp(&self.layout.live_diarize_wav(id));
         // Con idioma fijo ≠ inglés: la pista entera (VAD con más contexto) en
         // lugar del texto del vivo; si falla, se usa el vivo como respaldo.
         let prefer_full = language_filter::applies(&self.settings.transcription.language);
@@ -305,8 +307,9 @@ impl DefaultPipeline {
         Ok(())
     }
 
-    /// Tira muletillas inglesas de baja energía en mic y redecodifica con más
-    /// contexto los tramos que parecen ingleses (nunca los borra).
+    /// Tira muletillas inglesas de baja energía en mic; en system las marca
+    /// como Redecode. Redecodifica con vecinos los tramos ingleses (nunca Drop
+    /// en system).
     async fn refine_language(
         &self,
         id: MeetingId,
@@ -316,6 +319,8 @@ impl DefaultPipeline {
         segments: Vec<AsrSegment>,
     ) -> Vec<AsrSegment> {
         let wav_for_env = wav.to_path_buf();
+        // Envolvente de la propia pista: en mic sirve para Drop; en system el
+        // plan de ShortFiller es Redecode y no mira energía.
         let mic_env = if track == Track::Mic {
             blocking(move || energy::Envelope::from_wav(&wav_for_env)).await.ok()
         } else {
