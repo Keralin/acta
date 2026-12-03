@@ -628,6 +628,99 @@ fn concat_fills_a_lost_segment_with_silence_to_keep_alignment() {
     assert_eq!(s[40_000], 800);
 }
 
+fn wav_len(p: &Path) -> u32 {
+    hound::WavReader::open(p).unwrap().len()
+}
+
+fn touch(p: &Path) {
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, b"{}").unwrap();
+}
+
+#[test]
+fn trim_leaves_the_meeting_as_if_it_had_stopped_at_the_cut() {
+    use acta_audio::concat::{finalize_audio, trim_audio};
+    use acta_core::time::MediaMs;
+    let root = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(root.path());
+    let mut w = SegmentWriter::create(cfg(root.path(), 1), T0).unwrap();
+    push_n(&mut w, Track::Mic, 0, 30, 800);
+    push_n(&mut w, Track::System, 0, 30, 900);
+    w.finish(StopReason::User, T0.plus_ms(3_000)).unwrap();
+    finalize_audio(&layout, mid()).unwrap();
+    // Lo que se transcribió de la grabación entera ya no vale.
+    let stale = [
+        layout.live_asr_path(mid(), Track::Mic),
+        layout.live_asr_path(mid(), Track::System),
+        layout.asr_cache_json(mid(), Track::Mic),
+        layout.asr_cache_json(mid(), Track::System),
+        layout.diarization_cache_json(mid()),
+    ];
+    stale.iter().for_each(|p| touch(p));
+
+    let m = trim_audio(&layout, mid(), MediaMs(1_500)).unwrap();
+
+    for p in [layout.track_wav(mid(), Track::Mic), layout.track_wav(mid(), Track::System), layout.mix_wav(mid())] {
+        assert_eq!(wav_len(&p), 24_000, "{}", p.display());
+    }
+    let mic: Vec<_> = m.tracks.iter().find(|t| t.track == Track::Mic).unwrap().segments.clone();
+    assert_eq!(mic.iter().map(|s| s.samples).collect::<Vec<_>>(), vec![16_000, 8_000]);
+    assert_eq!(read_segment_samples(&layout.segment_path(mid(), Track::Mic, 1)).unwrap().len(), 8_000);
+    assert!(!layout.segment_path(mid(), Track::Mic, 2).exists(), "lo posterior al corte se borra");
+    assert_eq!(m.spans[0].wall_end, Some(T0.plus_ms(1_500)));
+    assert_eq!(m.wall_to_media(T0.plus_ms(2_000)), None, "lo que pasó después ya no cae en la reunión");
+    assert_eq!(read_manifest(&layout, mid()).unwrap(), m);
+    for p in &stale {
+        assert!(!p.exists(), "{}", p.display());
+    }
+    // Volver a unir los trozos da lo mismo que el recorte.
+    finalize_audio(&layout, mid()).unwrap();
+    assert_eq!(wav_len(&layout.track_wav(mid(), Track::Mic)), 24_000);
+}
+
+#[test]
+fn trim_works_when_the_segments_were_already_deleted_and_drops_later_spans() {
+    use acta_audio::concat::{finalize_audio, remove_segments, trim_audio};
+    use acta_core::time::MediaMs;
+    let root = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(root.path());
+    let mut w = SegmentWriter::create(cfg(root.path(), 1), T0).unwrap();
+    push_n(&mut w, Track::Mic, 0, 20, 800);
+    push_n(&mut w, Track::System, 0, 20, 900);
+    w.pause(T0.plus_ms(2_000)).unwrap();
+    w.resume(T0.plus_ms(62_000)).unwrap();
+    for n in 620..630 {
+        w.push(&frame(Track::Mic, n, 800)).unwrap();
+        w.push(&frame(Track::System, n, 900)).unwrap();
+    }
+    w.finish(StopReason::User, T0.plus_ms(63_000)).unwrap();
+    let m = finalize_audio(&layout, mid()).unwrap();
+    remove_segments(&layout, &m).unwrap();
+
+    let m = trim_audio(&layout, mid(), MediaMs(1_000)).unwrap();
+
+    assert_eq!(wav_len(&layout.mix_wav(mid())), 16_000);
+    assert_eq!(m.spans.len(), 1, "el tramo tras la pausa queda fuera");
+    assert_eq!(m.spans[0].wall_end, Some(T0.plus_ms(1_000)));
+}
+
+#[test]
+fn trim_only_accepts_a_cut_inside_the_recording() {
+    use acta_audio::concat::{finalize_audio, trim_audio};
+    use acta_core::PortError;
+    use acta_core::time::MediaMs;
+    let root = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(root.path());
+    let mut w = SegmentWriter::create(cfg(root.path(), 1), T0).unwrap();
+    push_n(&mut w, Track::Mic, 0, 20, 800);
+    w.finish(StopReason::User, T0.plus_ms(2_000)).unwrap();
+    finalize_audio(&layout, mid()).unwrap();
+    for end in [0, 2_000, 9_000] {
+        assert!(matches!(trim_audio(&layout, mid(), MediaMs(end)), Err(PortError::InvalidInput(_))), "{end}");
+    }
+    assert_eq!(wav_len(&layout.track_wav(mid(), Track::Mic)), 32_000, "sin tocar nada");
+}
+
 /// La transcripción en vivo ve exactamente lo que se escribe (huecos incluidos).
 #[test]
 fn the_live_tap_sees_the_written_samples_with_gaps_filled() {

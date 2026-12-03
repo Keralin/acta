@@ -270,6 +270,7 @@ pub fn run() {
             commands::meeting_update,
             commands::meeting_set_note,
             commands::meeting_delete,
+            commands::meeting_trim,
             commands::meeting_set_favourite,
             commands::group_set_favourite,
             commands::cleanup_suggestions,

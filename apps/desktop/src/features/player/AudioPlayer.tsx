@@ -35,9 +35,11 @@ interface Props {
   activity?: Span[];
   /** Duración conocida de la reunión, mientras el audio no ha cargado. */
   durationMs?: number;
+  /** Sube cuando el fichero cambia en disco (p. ej. tras recortar): misma ruta, otro audio. */
+  version?: number;
 }
 
-export function AudioPlayer({ activity, durationMs }: Props = {}) {
+export function AudioPlayer({ activity, durationMs, version = 0 }: Props = {}) {
   const api = useApi();
   const p = usePlayer();
   const [playing, setPlaying] = useState(false);
@@ -77,7 +79,7 @@ export function AudioPlayer({ activity, durationMs }: Props = {}) {
     <div className="player glass" role="group" aria-label="Reproductor">
       <audio
         ref={p.audioRef}
-        src={api.fileUrl(src)}
+        src={version > 0 ? `${api.fileUrl(src)}?v=${version}` : api.fileUrl(src)}
         preload="metadata"
         onTimeUpdate={(e) => p.setCurrentMs(e.currentTarget.currentTime * 1000)}
         onLoadedMetadata={(e) => {

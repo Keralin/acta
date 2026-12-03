@@ -18,6 +18,7 @@ export const COMMANDS = {
   meetingUpdate: "meeting_update",
   meetingSetNote: "meeting_set_note",
   meetingDelete: "meeting_delete",
+  meetingTrim: "meeting_trim",
   meetingReprocess: "meeting_reprocess",
   speakerRename: "speaker_rename",
   actionItemSetDone: "action_item_set_done",
@@ -148,6 +149,8 @@ export interface ActaApi {
   /** Nota personal de la reunión; en blanco la borra. */
   meetingSetNote(id: T.MeetingId, note: string): Promise<T.Meeting>;
   meetingDelete(id: T.MeetingId): Promise<void>;
+  /** Borra lo grabado desde `end` (ms del audio) y vuelve a procesar la reunión. */
+  meetingTrim(id: T.MeetingId, end: number): Promise<void>;
   /** Pone o quita la estrella. Las favoritas nunca se sugieren para borrar. */
   meetingSetFavourite(id: T.MeetingId, favourite: boolean): Promise<T.Meeting>;
   meetingReprocess(request: T.ReprocessRequest): Promise<void>;
