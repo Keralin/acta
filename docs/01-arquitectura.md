@@ -268,7 +268,7 @@ Durante la grabación, el supervisor guarda las `SpeakerSignal` (roster y hablan
 - `confirmed` solo lo pone el usuario. La huella **solo se aprende** cuando el usuario confirma el nombre (`speaker_rename` con `remember: true`).
 - Eco: las utterances de `system` que se solapan ≥ 80 % con una de `mic` de texto casi igual se descartan.
 - Limpieza con LLM (`transcription.llmCleanup`, encendida de fábrica; solo si hay proveedor): tras la fusión y antes del acta, `TranscriptCleaner` corrige el `text` de cada utterance (jerga con el glosario, puntuación, mayúsculas) en tandas de ≤ 40 segmentos / 6 000 caracteres. La respuesta debe traer los mismos ids en el mismo orden; si no, tiempo agotado o error, esa tanda se queda con el texto crudo y no se cachea. Caché `transcript/cleanup.json` (texto → limpio) invalidada por glosario, idioma y versión del prompt.
-- Troceo del audio para el ASR: el sidecar puntúa la pista con Silero VAD, corta en pausas (≥ 3 bloques de 256 ms por debajo de 0,8; tope 13,5 s cortando en el punto más callado), descarta el silencio y decodifica cada tramo en una pasada con tiempos exactos del fichero. Sin VAD, pista entera como antes (`ACTA_ASR_VAD=0` lo fuerza).
+- Troceo del audio para el ASR: el sidecar puntúa la pista con Silero VAD, corta en pausas (≥ 3 bloques de 256 ms por debajo de 0,8; tope 13,5 s cortando en el punto más callado), descarta el silencio y decodifica cada tramo en una pasada con tiempos exactos del fichero. Sin VAD, pista entera como antes (`ACTA_ASR_VAD=0` lo fuerza). Con idioma fijo ≠ inglés esa pasada de pista entera sustituye al reutilizar el ASR en vivo (ventanas cortas), que a veces metía inglés.
 
 ---
 
@@ -314,6 +314,7 @@ Reglas comunes de los CLI:
 
 - Entrada (`prompts/minutes.user.md`): metadatos, la lista de capturas como `c1 [mm:ss] slide_change` y el transcript en líneas `[mm:ss|ms] Nombre: texto`. El usuario aparece como `<nombre> (yo)` o, si no ha puesto nombre en Ajustes, solo como `Yo`.
 - Idioma: `Settings.transcription.language` es `"auto"` o un código ISO 639-1. Dirige la pista de idioma del ASR (`settings::language::asr_hint`; `auto` o un idioma que Parakeet no conoce = que lo detecte) y el idioma en que se escriben acta, chat, preguntas en vivo y nombres de grupo (`auto` = el que se habla en la reunión).
+- Parakeet TDT v3 solo usa `language` para filtrar el alfabeto (español ≈ inglés): con idioma fijo ≠ `en` (nunca con `auto`), el procesado final redecodifica la pista entera en lugar de reutilizar el texto del vivo (si falla, usa el vivo), tira muletillas inglesas cortas de baja energía en el mic (`language_filter`) y redecodifica con vecinos los tramos que parecen ingleses sin borrarlos. En vivo, esas muletillas de baja energía en mic no se muestran.
 - `es_mia = true` solo si el responsable es el usuario (`Settings.user` + aliases).
 - acta-llm traduce las refs `cN` a `CaptureId` y las `ts_ms` a `MediaMs` para construir `MinutesOutput`.
 

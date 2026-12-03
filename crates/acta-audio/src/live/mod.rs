@@ -338,7 +338,25 @@ pub async fn step_track(
     let len_ms = samples.len() as u64 * 1000 / rate;
     let at_edge = start + samples.len() as u64 >= end;
     let silent = dbfs(&samples) < cfg.silence_dbfs;
-    let segments = if silent { Vec::new() } else { transcribe_window(layout, session.meeting_id, track, cfg.rate, &samples, transcriber, language).await? };
+    let mut segments = if silent {
+        Vec::new()
+    } else {
+        transcribe_window(layout, session.meeting_id, track, cfg.rate, &samples, transcriber, language.clone()).await?
+    };
+    // Con idioma fijo ≠ inglés: no mostrar muletillas inglesas cortas de baja
+    // energía en el mic (ruido / bleed que Parakeet escribe como «Yeah.»).
+    if track == Track::Mic && crate::processing::language_filter::applies_to_hint(language.as_deref()) {
+        let rate_u = cfg.rate;
+        segments = crate::processing::language_filter::filter_live_mic_fillers(segments, |s| {
+            let a = ((s.start_ms * u64::from(rate_u) / 1000) as usize).min(samples.len());
+            let b = ((s.end_ms * u64::from(rate_u) / 1000) as usize).min(samples.len()).max(a);
+            if a >= b {
+                None
+            } else {
+                Some(dbfs(&samples[a..b]))
+            }
+        });
+    }
     let (changed, state) = {
         let mut tracks = session.tracks.lock().unwrap_or_else(|e| e.into_inner());
         let t = &mut tracks[ti(track)];
@@ -520,6 +538,44 @@ mod tests {
     fn dbfs_of_silence_and_of_a_full_scale_tone() {
         assert!(dbfs(&[0; 160]) < -100.0);
         assert!(dbfs(&[16_384, -16_384].repeat(80)) > -7.0);
+    }
+
+    #[tokio::test]
+    async fn live_mic_hides_low_energy_english_fillers_when_language_is_fixed() {
+        struct FillerAsr;
+        #[async_trait::async_trait]
+        impl Transcriber for FillerAsr {
+            async fn transcribe(
+                &self,
+                r: TranscribeRequest,
+                _p: Option<acta_core::transcription::ProgressFn>,
+            ) -> PortResult<Vec<AsrSegment>> {
+                let _ = r;
+                Ok(vec![
+                    seg(0, 400, "Yeah."),
+                    seg(500, 2_500, "vamos con el presupuesto"),
+                ])
+            }
+        }
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let layout = DataLayout::new(dir.path());
+        let id = MeetingId::from_u128(9);
+        let session = LiveSession::new(id);
+        let cfg = LiveConfig::default();
+        // ~-45 dBFS: por encima del silencio del vivo (−50) y por debajo del
+        // umbral de muletilla (−40).
+        let quiet: Vec<i16> = (0..5_000 * 16).map(|i| if i % 2 == 0 { 184 } else { -184 }).collect();
+        session.tap.append(Track::Mic, 0, &quiet);
+        let c = step_track(&session, Track::Mic, &FillerAsr, &layout, Some("es".into()), &cfg)
+            .await
+            .unwrap_or_default();
+        assert!(c.iter().all(|s| !s.text.to_lowercase().starts_with("yeah")), "{c:?}");
+        assert!(c.iter().any(|s| s.text.contains("presupuesto")), "{c:?}");
+        // Con auto no se filtra.
+        let session2 = LiveSession::new(MeetingId::from_u128(10));
+        session2.tap.append(Track::Mic, 0, &quiet);
+        let c = step_track(&session2, Track::Mic, &FillerAsr, &layout, None, &cfg).await.unwrap_or_default();
+        assert!(c.iter().any(|s| s.text.to_lowercase().contains("yeah")), "{c:?}");
     }
 
     struct Echo(Mutex<Vec<u64>>);

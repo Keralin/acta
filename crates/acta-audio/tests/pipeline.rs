@@ -421,6 +421,67 @@ async fn live_transcription_means_only_the_tail_is_transcribed_after_stopping() 
     assert!(rec.0.lock().unwrap().iter().all(|p| !en_live(p)));
 }
 
+/// Con idioma fijo ≠ inglés no se reutiliza el texto del vivo: se redecodifica
+/// la pista entera (más contexto). Si esa pasada falla, se usa el vivo.
+#[tokio::test]
+async fn fixed_non_english_language_redecodes_the_whole_track_instead_of_reusing_live() {
+    struct Recorder {
+        paths: Mutex<Vec<std::path::PathBuf>>,
+        fail_full: Mutex<bool>,
+    }
+    #[async_trait]
+    impl Transcriber for Recorder {
+        async fn transcribe(&self, r: TranscribeRequest, _p: Option<ProgressFn>) -> PortResult<Vec<AsrSegment>> {
+            self.paths.lock().unwrap().push(r.wav_path.clone());
+            let en_live = r.wav_path.parent().and_then(|d| d.file_name()).is_some_and(|n| n.to_string_lossy() == "live");
+            if !en_live && *self.fail_full.lock().unwrap() {
+                return Err(PortError::Unavailable("ANE caído".into()));
+            }
+            let text = if en_live { "cola" } else { "pista entera en castellano" };
+            Ok(vec![AsrSegment { start_ms: 0, end_ms: 2_000, text: text.into(), confidence: None, words: vec![] }])
+        }
+    }
+    let mut w = world().await;
+    let mut settings = Settings::default();
+    settings.transcription.language = "es".into();
+    let rec = Arc::new(Recorder { paths: Mutex::new(vec![]), fail_full: Mutex::new(false) });
+    w.pipeline = DefaultPipeline { settings, transcriber: rec.clone(), ..w.pipeline };
+    for track in Track::ALL {
+        let state = acta_audio::live::LiveAsrState {
+            covered_ms: 4_000,
+            segments: vec![AsrSegment {
+                start_ms: 500,
+                end_ms: 3_800,
+                text: "Yeah, that's a bit.".into(),
+                confidence: None,
+                words: vec![],
+            }],
+        };
+        std::fs::create_dir_all(w.layout.live_asr_path(w.id, track).parent().unwrap()).unwrap();
+        std::fs::write(w.layout.live_asr_path(w.id, track), serde_json::to_vec(&state).unwrap()).unwrap();
+    }
+    let sink = Sink(Mutex::new(vec![]));
+    w.pipeline.run(w.id, &[ProcessingStep::Transcribing], &sink).await.unwrap();
+    let paths = rec.paths.lock().unwrap().clone();
+    let en_live = |p: &std::path::Path| p.parent().and_then(|d| d.file_name()).is_some_and(|n| n.to_string_lossy() == "live");
+    assert!(paths.iter().all(|p| !en_live(p)), "debe ir a la pista entera, no al vivo: {paths:?}");
+    let mic: Vec<AsrSegment> = serde_json::from_slice(&std::fs::read(w.layout.asr_cache_json(w.id, Track::Mic)).unwrap()).unwrap();
+    assert_eq!(mic[0].text, "pista entera en castellano");
+
+    // Respaldo: si la pista entera falla, se usa el vivo (+ cola).
+    for track in Track::ALL {
+        let _ = std::fs::remove_file(w.layout.asr_cache_json(w.id, track));
+    }
+    rec.paths.lock().unwrap().clear();
+    *rec.fail_full.lock().unwrap() = true;
+    w.pipeline.run(w.id, &[ProcessingStep::Transcribing], &sink).await.unwrap();
+    let paths = rec.paths.lock().unwrap().clone();
+    assert!(paths.iter().any(|p| !en_live(p)), "intenta la pista entera: {paths:?}");
+    assert!(paths.iter().any(|p| en_live(p)), "cae al vivo/cola: {paths:?}");
+    let mic: Vec<AsrSegment> = serde_json::from_slice(&std::fs::read(w.layout.asr_cache_json(w.id, Track::Mic)).unwrap()).unwrap();
+    assert!(mic.iter().any(|s| s.text.contains("Yeah") || s.text == "cola"), "{mic:?}");
+}
+
 /// El idioma de Ajustes dirige el ASR (pista) y el acta: `auto` deja que el
 /// transcriptor lo detecte y el acta se escribe en el idioma de la reunión.
 #[tokio::test]
