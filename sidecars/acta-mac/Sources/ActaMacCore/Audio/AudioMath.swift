@@ -330,7 +330,9 @@ struct RateEstimator {
         samples = UInt64(count)
         guard let snapped = Self.standard.min(by: { abs($0 - measured) < abs($1 - measured) }),
               abs(snapped - measured) <= snapped * tolerance,
-              abs(snapped - assumed) > assumed * 0.1
+              // Las estándar más próximas (44,1/48 kHz) distan un 8 %, el doble de
+              // `tolerance`: otra estándar es ya un cambio real.
+              snapped != assumed
         else {
             candidate = nil
             return nil
