@@ -356,15 +356,21 @@ Requiere el permiso de Grabación de pantalla y `Settings.screen.enabled = true`
    - Por AX: elementos de "está presentando" o la vista de contenido compartido (`source: ax`).
    - Fallback: una región grande y estable que cambia por bloques (`source: frame`).
    - Esto genera `screen.share_state`. Cuando el propio usuario comparte su pantalla queda fuera del MVP.
-3. **Cambio de diapositiva**: dHash de 64 bits por frame. Si la distancia de Hamming con la última guardada es ≥ `phash_threshold` (10) y la imagen se mantiene estable `stable_frames` (2) frames seguidos, se guarda como `slide_change` en `captures/`.
-4. **Candidatas**: mientras se comparte, se guarda una cada `candidate_every_s` (30 s) en `captures/candidates/`, con calidad menor.
-5. **Anillo en memoria**: los últimos `ring_seconds` (20 s) de frames, para que `screen.snapshot{at_unix_ms}` guarde el frame más cercano de forma retroactiva. Lo usan `keyword` y `manual`.
-6. **Pasada del LLM**: `momentos_clave` hace que en `pruningCaptures` se promueva a `llmPick` la candidata más cercana (±15 s). El resto de candidatas se borran si `prune_candidates` está activo.
-7. **Vínculos**:
+   - El supervisor conserva el `source` hasta la puerta de capturas: sin AX (`frame`) se filtra más estricto (ver abajo).
+3. **Cambio de diapositiva (sidecar)**: dHash de 64 bits por frame. Si la distancia de Hamming con la última del detector es ≥ `phash_threshold` (10) y la imagen se mantiene estable `stable_frames` (2) frames seguidos, emite `slide_change`. El supervisor (`CaptureGate`) decide si se conserva.
+4. **Puerta de capturas (`acta-audio::supervisor::gate`)**: evita decenas de casi duplicadas (vídeo de caras, ir y volver entre dos diapositivas, animaciones):
+   - Memoria de hasta 200 firmas (dHash + miniatura 64×36) de la reunión; se compara con **todas**, no solo con la última.
+   - Automáticas (`slide_change`, `candidate`) solo si hay compartición. Con `source: ax`: intervalo mínimo 8 s y basta que dHash **o** firma difieran. Con `source: frame`: intervalo 30 s, hace falta dHash **y** firma con cambio grande.
+   - Tope de automáticas: 1/min de media con ráfaga de 5 (constantes `AUTO_RATE_MS` / `AUTO_BURST`). Manual y portapapeles no cuentan.
+   - `keyword` / `llmPick`: si ya hay una casi igual, no se guarda otra imagen (manual sí siempre).
+5. **Candidatas**: mientras se comparte, el sidecar guarda una cada `candidate_every_s` (30 s) en `captures/candidates/`, con calidad menor; la puerta puede descartarlas.
+6. **Anillo en memoria**: los últimos `ring_seconds` (20 s) de frames, para que `screen.snapshot{at_unix_ms}` guarde el frame más cercano de forma retroactiva. Lo usan `keyword` y `manual`.
+7. **Pasada del LLM**: `momentos_clave` hace que en `pruningCaptures` se promueva a `llmPick` la candidata más cercana (±15 s). El resto de candidatas se borran si `prune_candidates` está activo.
+8. **Vínculos**:
    - Cada captura se asocia a la ruta del tema de la escaleta que la contiene (`topic_path` "2.1").
    - Las refs `cN` que el LLM puso en `tareas[].capturas` se guardan en `capture_action_items`.
    - Las capturas aparecen en el timeline como `capture`.
-8. Ficheros JPEG (calidad 0,8), escritos con `.tmp` + rename. El sidecar los deja como `captures/<unix_ms>-<reason>.jpg` (candidatas: `captures/candidates/<unix_ms>.jpg`) y el supervisor los **renombra** a `captures/<media_ms 9 dígitos>-<reason>.jpg` con `wall_to_media` del manifiesto en memoria (`DataLayout::capture_rel_path`). La UI muestra `<dataDir>/meetings/<id>/<path>`; `topicPath` es la ruta 1-based del tema más profundo ("2.1").
+9. Ficheros JPEG (calidad 0,8), escritos con `.tmp` + rename. El sidecar los deja como `captures/<unix_ms>-<reason>.jpg` (candidatas: `captures/candidates/<unix_ms>.jpg`) y el supervisor los **renombra** a `captures/<media_ms 9 dígitos>-<reason>.jpg` con `wall_to_media` del manifiesto en memoria (`DataLayout::capture_rel_path`). La UI muestra `<dataDir>/meetings/<id>/<path>`; `topicPath` es la ruta 1-based del tema más profundo ("2.1").
 
 ---
 

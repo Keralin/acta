@@ -183,7 +183,15 @@ async fn seed(layout: &DataLayout, store: &SqliteStore, id: MeetingId, mic_amp: 
     append_jsonl(&sp, &SpeakerSignal::Active { names: vec!["Luis".into()], at: T0.plus_ms(2_000) }).unwrap();
     append_jsonl(&sp, &SpeakerSignal::Active { names: vec![], at: T0.plus_ms(4_000) }).unwrap();
     let sc = layout.live_screen_path(id);
-    append_jsonl(&sc, &ScreenEvent::ShareStarted { presenter: Some("Luis".into()), at: T0.plus_ms(1_000) }).unwrap();
+    append_jsonl(
+        &sc,
+        &ScreenEvent::ShareStarted {
+            presenter: Some("Luis".into()),
+            at: T0.plus_ms(1_000),
+            source: acta_core::screen::ShareSource::Ax,
+        },
+    )
+    .unwrap();
     append_jsonl(&sc, &ScreenEvent::ShareEnded { at: T0.plus_ms(5_000) }).unwrap();
     // Una candidata cerca del momento clave (3 s) y otra lejos.
     for (n, at) in [(1u128, 3_200u64), (2, 5_900)] {

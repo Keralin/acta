@@ -12,6 +12,16 @@ use acta_core::PortResult;
 /// Ventana (±) para promover una candidata a `llmPick`.
 pub const PICK_WINDOW_MS: u64 = 15_000;
 
+/// A esta distancia de dHash o menos es la misma imagen a ojos de una persona.
+pub const SAME_IMAGE_BITS: u32 = 6;
+
+fn same_image(a: &str, b: &str) -> bool {
+    match (u64::from_str_radix(a, 16), u64::from_str_radix(b, 16)) {
+        (Ok(a), Ok(b)) => (a ^ b).count_ones() <= SAME_IMAGE_BITS,
+        _ => false,
+    }
+}
+
 /// Ruta 1-based ("2" o "2.1") del tema MÁS PROFUNDO que contiene `at`.
 pub fn topic_path_for(escaleta: &Escaleta, at: MediaMs) -> Option<String> {
     fn walk(temas: &[Tema], at: u64, prefix: &str) -> Option<String> {
@@ -52,17 +62,18 @@ pub async fn prune_candidates(
     output: &MinutesOutput,
     prune: bool,
 ) -> PortResult<()> {
-    let candidates: Vec<Capture> = store
-        .list_captures(meeting_id)
-        .await?
-        .into_iter()
-        .filter(|c| c.reason == CaptureReason::Candidate)
-        .collect();
-    let picked = pick_candidates(
-        &output.key_moments,
-        &candidates.iter().map(|c| (c.id, c.at)).collect::<Vec<_>>(),
-        PICK_WINDOW_MS,
-    );
+    let (candidates, kept): (Vec<Capture>, Vec<Capture>) =
+        store.list_captures(meeting_id).await?.into_iter().partition(|c| c.reason == CaptureReason::Candidate);
+    // Una candidata igual que algo ya guardado no aporta nada.
+    let mut seen: Vec<String> = kept.into_iter().map(|c| c.phash).collect();
+    let mut fresh = Vec::new();
+    for c in &candidates {
+        if !seen.iter().any(|h| same_image(h, &c.phash)) {
+            seen.push(c.phash.clone());
+            fresh.push((c.id, c.at));
+        }
+    }
+    let picked = pick_candidates(&output.key_moments, &fresh, PICK_WINDOW_MS);
     let dir = layout.meeting_dir(meeting_id);
     for mut c in candidates {
         let from = dir.join(&c.path);
@@ -105,6 +116,13 @@ mod tests {
         assert_eq!(topic_path_for(&e, MediaMs(5)).as_deref(), Some("1"));
         assert_eq!(topic_path_for(&e, MediaMs(50)).as_deref(), Some("2.2"));
         assert_eq!(topic_path_for(&e, MediaMs(500)), None);
+    }
+
+    #[test]
+    fn near_identical_hashes_are_the_same_image() {
+        assert!(same_image("0000000000000000", "000000000000003f"));
+        assert!(!same_image("0000000000000000", "000000000000007f"));
+        assert!(!same_image("", ""), "sin huella no se puede decir que sea la misma");
     }
 
     #[test]
