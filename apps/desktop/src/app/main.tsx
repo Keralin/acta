@@ -4,8 +4,9 @@ import { api, isTauri } from "../api";
 import { App } from "./App";
 import "./styles.css";
 
-// Dentro de Tauri el fondo lo pone el cristal nativo de la ventana.
-if (isTauri()) document.documentElement.dataset.native = "";
+// Dentro de Tauri el fondo lo pone el cristal nativo de la ventana. En Windows
+// no hay: la ventana es opaca y el fondo es el de la propia página.
+if (isTauri() && !navigator.userAgent.includes("Windows")) document.documentElement.dataset.native = "";
 
 function mount() {
   const root = document.getElementById("root");

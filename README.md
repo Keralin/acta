@@ -167,7 +167,7 @@ Lanza los guards, `cargo check`, clippy, los tests de Rust, `swift build`, `tsc`
 
 Versión **0.1.0**, en desarrollo. La versión distribuida es para macOS. El audio en Windows está en fase experimental.
 
-En Windows, la grabación manual usa el micrófono y captura todo lo que suena por la salida predeterminada en otra pista. Con un PID se captura ese proceso y sus hijos. Con varios PID se captura la mezcla completa de la salida predeterminada y queda registrado en el log. La detección de reuniones, la transcripción, la separación de voces, las capturas de pantalla, la gestión de permisos, los nombres automáticos y el instalador siguen pendientes. Para probarlo en desarrollo, coloca `acta-win.exe` junto a la app o indica su ruta con `ACTA_WIN_SIDECAR`. La grabación necesita verificarse en Windows con dispositivos de audio reales.
+En Windows, la grabación manual usa el micrófono y captura todo lo que suena por la salida predeterminada en otra pista. Con un PID se captura ese proceso y sus hijos. Con varios PID se captura la mezcla completa de la salida predeterminada y queda registrado en el log. La detección de reuniones, la transcripción, la separación de voces, las capturas de pantalla, la gestión de permisos, los nombres automáticos siguen pendientes. El instalador se crea sin firmar (`tauri.bundle.windows.conf.json`) y todavía no se publica. Para probarlo en desarrollo, coloca `acta-win.exe` junto a la app o indica su ruta con `ACTA_WIN_SIDECAR`. La grabación está comprobada en Windows Server con una tarjeta de sonido virtual: micrófono y audio de un proceso. Falta comprobar con una tarjeta real la captura de toda la salida.
 
 ## Licencia
 
