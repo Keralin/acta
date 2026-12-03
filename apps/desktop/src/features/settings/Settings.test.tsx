@@ -402,6 +402,20 @@ describe("SettingsContainer", () => {
     expect(within(section).getByText("/tmp/acta")).toBeInTheDocument();
   });
 
+  it("acerca de: aviso de versión nueva y Buscar ahora", async () => {
+    const { controls } = setup();
+    await goTo("Acerca de");
+    const section = await screen.findByRole("region", { name: "Acerca de" });
+    const toggle = within(section).getByRole("checkbox", { name: "Avisarme cuando haya una versión nueva" });
+    expect(toggle).toBeChecked();
+    expect(within(section).getByText(/Una vez al día pregunta a GitHub/)).toBeInTheDocument();
+    await userEvent.click(toggle);
+    await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+    await waitFor(() => expect(controls.state.settings.updates.check).toBe(false));
+    await userEvent.click(within(section).getByRole("button", { name: "Buscar ahora" }));
+    expect(await within(section).findByText(/Hay una versión nueva: 0.1.4/)).toBeInTheDocument();
+  });
+
   it("muestra el proveedor por defecto y prueba la conexión", async () => {
     const { api } = setup();
     await goTo("Proveedores de IA");

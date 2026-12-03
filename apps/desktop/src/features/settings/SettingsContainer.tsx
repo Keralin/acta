@@ -263,7 +263,15 @@ export function SettingsContainer({ onReplayOnboarding }: { onReplayOnboarding?:
               onRefresh={refreshPermissions}
             />
           ) : null}
-          {section === "about" ? <AboutSection info={info} onOpenDataFolder={() => api.openDataFolder().catch((e: unknown) => setMessage(errorMessage(e)))} /> : null}
+          {section === "about" ? (
+            <AboutSection
+              info={info}
+              updates={draft.updates ?? { check: true, dismissedVersion: null }}
+              onUpdates={(updates) => setDraft({ ...draft, updates })}
+              onOpenDataFolder={() => api.openDataFolder().catch((e: unknown) => setMessage(errorMessage(e)))}
+              onCheckUpdate={() => api.updateCheck()}
+            />
+          ) : null}
         </div>
       </div>
       {dirty || message ? (

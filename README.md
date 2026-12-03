@@ -61,6 +61,7 @@ Muchas herramientas de actas de reunión mandan el audio a la nube de otra empre
 | Transcripción y separación de hablantes | **No.** Se hacen en local. |
 | Texto de la transcripción (para redactar el acta y el chat) | **Depende del proveedor.** Con un modelo local (modelo integrado, Ollama, LM Studio) no sale. Con Anthropic, OpenAI, OpenRouter u otro servicio en la nube, el texto se envía a ese servicio. |
 | Descarga de modelos | Sí, la primera vez (modelos de voz, de búsqueda y el modelo local integrado, si lo usas). Después, la transcripción funciona sin conexión. |
+| Consulta de versión nueva | Solo el número de versión publica de GitHub (`/releases/latest`), una vez al día. No envía nada de tus reuniones; GitHub ve tu IP y la versión de acta. Se apaga en Acerca de → «Avisarme cuando haya una versión nueva». |
 
 ## Instalación
 
@@ -83,6 +84,17 @@ acta no está firmada ni notarizada, porque el proyecto no tiene cuenta de Apple
 
 - Ajustes del Sistema › Privacidad y seguridad › **Abrir igualmente**, o
 - en terminal: `xattr -dr com.apple.quarantine /Applications/acta.app`
+
+### Después de actualizar: permisos
+
+acta no va firmada, así que para macOS cada versión nueva es otra app y olvida los permisos. Tras actualizar:
+
+1. Abre Ajustes del Sistema › Privacidad y seguridad › **Accesibilidad**.
+2. Selecciona acta, quítala con **−** y vuelve a añadirla con **+**. Desactivarla y activarla no basta.
+3. Haz lo mismo en **Grabación de pantalla**, si usas las capturas.
+4. Cierra acta y ábrela otra vez. Si pide micrófono o audio del sistema, acéptalo.
+
+Tus reuniones y ajustes no se tocan.
 
 ### Compilar desde el código
 

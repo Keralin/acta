@@ -663,3 +663,11 @@ fn local_model_commands_and_event_are_in_the_contract() {
     );
     assert_eq!(e::LOCAL_LLM_DOWNLOAD, "localmodel:download");
 }
+
+#[test]
+fn update_commands_and_event_are_in_the_contract() {
+    use acta_core::api::{command_names as c, event_names as e};
+    assert_eq!(c::UPDATE_STATUS, "update_status");
+    assert_eq!(c::UPDATE_CHECK, "update_check");
+    assert_eq!(e::UPDATE_AVAILABLE, "update:available");
+}

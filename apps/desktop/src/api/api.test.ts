@@ -94,6 +94,26 @@ describe("contract names", () => {
     for (const name of Object.values(COMMANDS)) expect(name).toMatch(/^[a-z]+(_[a-z]+)*$/);
     for (const name of Object.values(EVENTS)) expect(name).toMatch(/^[a-z]+:[a-z-]+$/);
   });
+
+  it("exposes update_status, update_check and update:available", () => {
+    expect(COMMANDS.updateStatus).toBe("update_status");
+    expect(COMMANDS.updateCheck).toBe("update_check");
+    expect(EVENTS.updateAvailable).toBe("update:available");
+  });
+});
+
+describe("update check (mock)", () => {
+  it("reports a newer version and remembers Más tarde in settings", async () => {
+    const { api, controls } = createMockApi();
+    expect((await api.settingsGet()).updates.check).toBe(true);
+    const status = await api.updateCheck();
+    expect(status.kind).toBe("available");
+    expect(status.available?.version).toBe("0.1.4");
+    const s = await api.settingsGet();
+    await api.settingsUpdate({ ...s, updates: { ...s.updates, dismissedVersion: "0.1.4" } });
+    expect(controls.state.settings.updates.dismissedVersion).toBe("0.1.4");
+    expect((await api.updateCheck()).kind).toBe("upToDate");
+  });
 });
 
 describe("personal note (mock)", () => {

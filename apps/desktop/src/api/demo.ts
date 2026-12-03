@@ -345,7 +345,7 @@ export function createDemoApi(overlay: DemoOverlay = "idle", opts: DemoOptions =
   const wavs = new Map<string, string>();
   const api: ActaApi = {
     ...mock.api,
-    appInfo: async () => ({ version: "0.1.0", dataDir: "/Users/tu/Library/Application Support/acta", sidecarVersion: "0.1.0", macosVersion: "26.5" }),
+    appInfo: async () => ({ version: "0.1.0", dataDir: "/Users/tu/Library/Application Support/acta", sidecarVersion: "0.1.0", macosVersion: "26.5", homebrew: true }),
     fileUrl(path) {
       const capture = /meetings\/(.+\/captures\/.+)$/.exec(path)?.[1];
       if (capture && SLIDES[capture]) return SLIDES[capture];

@@ -60,7 +60,8 @@ Funcionalidades de `acta-core/src/`:
 | `chat/` | `ChatScope`, `ChatThread`, `ChatMessage`, `Citation`, `ChatDelta` | `Retriever`, `ChatStore`, `ChatEngine` |
 | `processing/` | `ProcessingStep`, `ProcessingProgress` | `ProcessingPipeline`, `ProgressSink` |
 | `permissions/` | `PermissionKind`, `PermissionStatus` | `PermissionsProbe` |
-| `settings/` | `Settings` con valores por defecto | — |
+| `settings/` | `Settings` con valores por defecto (`updates.check` avisa de versión nueva vía GitHub) | — |
+| `updates/` | Comparar versiones y parsear el JSON de GitHub Releases (sin red) | — |
 | `api/` | Contrato Tauri: `SessionSnapshot`, `ApiError`, nombres de comandos y eventos | — |
 | raíz | `ids` (UUID v7 tipados), `time` (`UnixMs`, `MediaMs`, `Clock`), `layout` (rutas), `error` (`PortError`) | `Clock` |
 
@@ -470,7 +471,7 @@ Tabla completa de comandos: `crates/acta-core/src/api/commands.rs` (documentaci�
 | Grupos | `groups_list`, `group_create`, `group_update`, `group_delete`, `group_set_favourite{id, favourite}`, `group_add_meeting`, `group_remove_meeting`, `group_suggestions_list`, `group_suggestions_refresh`, `group_suggestion_accept`, `group_suggestion_dismiss` |
 | Búsqueda y chat | `search{query}`, `chat_threads_list`, `chat_thread_create`, `chat_thread_delete`, `chat_messages_list`, `chat_send{threadId, text, providerId?, model?}` (proveedor y modelo solo para esa respuesta; devuelve `ChatSendResult` y luego llegan `chat:delta`) |
 | Huellas | `voiceprints_list`, `voiceprint_delete{id}` |
-| Ajustes y diagnóstico | `settings_get`, `settings_update{settings}`, `llm_provider_test{providerId}`, `llm_cli_detect`, `llm_list_cli_models{kind, binaryPath, extraEnv}` (modelos de Claude/Codex/Cursor), `secret_set{providerId, value}`, `secret_delete{providerId}`, `models_status` (incluye `modelId` del producto de voz), `models_download{name}`, `permissions_status`, `permissions_request{kind}`, `open_system_settings{kind}`, `health_get`, `app_info`, `system_profile` (nombre de la cuenta e idiomas de macOS, para la bienvenida), `apps_list` (apps instaladas y en marcha con icono) |
+| Ajustes y diagnóstico | `settings_get`, `settings_update{settings}`, `llm_provider_test{providerId}`, `llm_cli_detect`, `llm_list_cli_models{kind, binaryPath, extraEnv}` (modelos de Claude/Codex/Cursor), `secret_set{providerId, value}`, `secret_delete{providerId}`, `models_status` (incluye `modelId` del producto de voz), `models_download{name}`, `permissions_status`, `permissions_request{kind}`, `open_system_settings{kind}`, `health_get`, `app_info`, `update_status`, `update_check` (consulta a GitHub Releases; se apaga con `Settings.updates.check`), `system_profile` (nombre de la cuenta e idiomas de macOS, para la bienvenida), `apps_list` (apps instaladas y en marcha con icono) |
 | Ventanas | `overlay_set_expanded{expanded}`, `main_window_show{meetingId?}` |
 | Arranque | `launch_at_login_get`, `launch_at_login_set{enabled}` (ítem de inicio con SMAppService vía `auto-launch`; se lee siempre del sistema y no se guarda en `Settings`) |
 
@@ -487,6 +488,7 @@ Tabla completa de comandos: `crates/acta-core/src/api/commands.rs` (documentaci�
 | `model:download` | `ModelDownload` | descargas |
 | `localmodel:download` | `LocalLlmDownload{modelId, stage, receivedBytes, totalBytes, fraction, done, error?}` | descarga del modelo local integrado |
 | `main:navigate` | `MainNavigate{meetingId}` | `main_window_show{meetingId}` (la pastilla abre una reunión) |
+| `update:available` | `UpdateAvailable{version, url, notes}` | hay una versión nueva (GET diario a GitHub; se apaga con `Settings.updates.check`) |
 
 Ventanas (`tauri.conf.json`, con `macOSPrivateApi: true`):
 

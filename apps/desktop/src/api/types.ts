@@ -853,6 +853,12 @@ export interface Settings {
     /** «Recordármelo más tarde»: el aviso no vuelve hasta esta fecha. */
     snoozedUntil: UnixMs | null;
   };
+  /** Aviso de versión nueva (consulta diaria a GitHub, sin datos tuyos). */
+  updates: {
+    check: boolean;
+    /** «Más tarde»: no volver a avisar de esta versión. */
+    dismissedVersion: string | null;
+  };
 }
 
 export type TranscriptFormat = "txt" | "md";
@@ -867,6 +873,24 @@ export interface AppInfo {
   dataDir: string;
   sidecarVersion: string | null;
   macosVersion: string | null;
+  /** Instalada con el cask de Homebrew. */
+  homebrew: boolean;
+}
+
+/** Versión nueva disponible (`update:available` / `update_status`). */
+export interface UpdateAvailable {
+  version: string;
+  url: string;
+  notes: string;
+}
+
+/** Último resultado de la consulta a GitHub. */
+export interface UpdateStatus {
+  /** `unknown` | `upToDate` | `available` | `error` | `disabled` */
+  kind: string;
+  current: string;
+  available: UpdateAvailable | null;
+  checkedAt: UnixMs | null;
 }
 
 // ---------------------------------------------------------------- eventos

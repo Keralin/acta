@@ -92,7 +92,7 @@ describe("CapturesContainer", () => {
       </ApiProvider>,
     );
     expect(screen.queryByRole("img", { name: "Captura 1" })).not.toBeInTheDocument();
-    act(() => resolve({ version: "0.1.0-mock", dataDir: "/tmp/acta", sidecarVersion: null, macosVersion: null }));
+    act(() => resolve({ version: "0.1.0-mock", dataDir: "/tmp/acta", sidecarVersion: null, macosVersion: null, homebrew: false }));
     expect(await screen.findByRole("img", { name: "Captura 1" })).toHaveAttribute(
       "src",
       `file:///tmp/acta/meetings/${d.meeting.id}/captures/000001-slideChange.jpg`,

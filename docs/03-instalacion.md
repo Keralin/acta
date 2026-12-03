@@ -70,7 +70,7 @@ Si un permiso está sin decidir, acta lo pide **antes** de empezar a grabar; si 
 
 Al redactar el primer acta puede salir un diálogo más: «acta.app quiere acceder a los archivos de tu carpeta Documentos». Lo provoca el CLI de Claude que ejecuta acta. El resumen espera hasta que lo contestes (vale cualquiera de las dos respuestas).
 
-TCC asocia los permisos a **acta.app** (el proceso responsable; el sidecar va dentro). En una app sin firmar la identidad es ruta + cdhash, así que recompilar **puede** volver a pedir permisos. Se comprueba en `docs/02-verificacion-manual.md`.
+TCC asocia los permisos a **acta.app** (el proceso responsable; el sidecar va dentro). En una app sin firmar la identidad es ruta + cdhash, así que recompilar o actualizar **puede** volver a pedir permisos (pasos en el README, «Después de actualizar: permisos»). Se comprueba en `docs/02-verificacion-manual.md`.
 
 ## 6. Configuración inicial
 

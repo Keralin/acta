@@ -58,6 +58,8 @@
 //! | `open_system_settings` | `{ kind }` | `null` |
 //! | `health_get` | — | `HealthWarning[]` |
 //! | `app_info` | — | `AppInfo` |
+//! | `update_status` | — | `UpdateStatus` (último resultado; no consulta) |
+//! | `update_check` | — | `UpdateStatus` (consulta ahora a GitHub) |
 //! | `overlay_set_expanded` | `{ expanded }` | `null` |
 //! | `main_window_show` | `{ meetingId? }` | `null` |
 //! | `launch_at_login_get` | `{}` | `boolean` |
@@ -159,6 +161,8 @@ pub mod command_names {
     // Ola 5 (`api::system`).
     pub const SYSTEM_PROFILE: &str = "system_profile";
     pub const APPS_LIST: &str = "apps_list";
+    pub const UPDATE_STATUS: &str = "update_status";
+    pub const UPDATE_CHECK: &str = "update_check";
 }
 
 /// Estado de la sesión tal como lo ve la UI (comandos `session_*` y evento
@@ -236,6 +240,9 @@ pub struct AppInfo {
     pub data_dir: String,
     pub sidecar_version: Option<String>,
     pub macos_version: Option<String>,
+    /// Instalada con el cask de Homebrew (para el texto de actualización).
+    #[serde(default)]
+    pub homebrew: bool,
 }
 
 #[cfg(test)]

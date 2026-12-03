@@ -29,6 +29,26 @@ pub struct Settings {
     pub cleanup: CleanupSettings,
     /// De dónde sale el título de una reunión nueva.
     pub titles: TitleSettings,
+    /// Aviso de versión nueva (consulta a GitHub, sin datos tuyos).
+    pub updates: UpdatesSettings,
+}
+
+/// Consulta opcional a GitHub Releases para avisar de una versión nueva.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UpdatesSettings {
+    /// Una vez al día pregunta a GitHub cuál es la última.
+    #[serde(default = "default_true")]
+    pub check: bool,
+    /// «Más tarde»: no volver a avisar de esta versión.
+    #[serde(default)]
+    pub dismissed_version: Option<String>,
+}
+
+impl Default for UpdatesSettings {
+    fn default() -> Self {
+        Self { check: true, dismissed_version: None }
+    }
 }
 
 /// Orden: título de la reunión en Teams → evento del Calendario de macOS a esa
@@ -168,6 +188,7 @@ impl Default for Settings {
             onboarding: OnboardingSettings::default(),
             cleanup: CleanupSettings::default(),
             titles: TitleSettings::default(),
+            updates: UpdatesSettings::default(),
         }
     }
 }
@@ -409,5 +430,20 @@ mod tests {
         assert!(!s.detection.enabled && s.detection.denylist.is_empty() && !s.detection.rules.is_empty());
         assert_eq!(s.cleanup, CleanupSettings::default());
         assert!(!s.onboarding.completed);
+        assert_eq!(s.updates, UpdatesSettings::default());
+    }
+
+    /// Los avisos de versión nacen encendidos; los ajustes guardados antes
+    /// de que existiera la clave también los heredan encendidos.
+    #[test]
+    fn updates_check_is_on_by_default_and_for_settings_saved_before_it_existed() {
+        assert!(Settings::default().updates.check);
+        assert_eq!(Settings::default().updates.dismissed_version, None);
+        let old: Settings = serde_json::from_str(STORED_BEFORE_NEUTRAL_DEFAULTS).expect("ajustes guardados");
+        assert!(old.updates.check);
+        assert_eq!(old.updates.dismissed_version, None);
+        let off: UpdatesSettings = serde_json::from_str(r#"{"check": false}"#).expect("json");
+        assert!(!off.check);
+        assert_eq!(off.dismissed_version, None);
     }
 }

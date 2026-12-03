@@ -28,6 +28,7 @@ pub mod system;
 pub mod instance;
 mod tray;
 pub mod unavailable;
+pub mod updates;
 
 use acta_audio::supervisor::{SupervisorConfig, SupervisorEvent};
 use acta_core::layout::{APP_DIR_NAME, DataLayout};
@@ -201,6 +202,8 @@ pub fn run() {
                 tracing::error!("no se pudo crear el icono de la barra de menús: {e}");
             }
             forward_events(handle.clone(), core.clone());
+            // Aviso de versión nueva: a los 30 s y luego cada 24 h (nunca mientras grabas).
+            updates::spawn_loop(core.updates.clone(), core.clone(), core.clock.clone());
             // El modelo local se descarga de memoria cuando lleva un rato sin uso.
             let idle_core = core.clone();
             tauri::async_runtime::spawn(async move {
@@ -326,6 +329,8 @@ pub fn run() {
             commands::open_system_settings,
             commands::health_get,
             commands::app_info,
+            commands::update_status,
+            commands::update_check,
             commands::overlay_set_expanded,
             commands::main_window_show,
             commands::launch_at_login_get,
