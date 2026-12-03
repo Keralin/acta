@@ -1,7 +1,7 @@
 //! `AppCore`: la lógica de todos los comandos, sin tipos de Tauri (se prueba
 //! con el store real en un directorio temporal y adaptadores falsos).
 
-use crate::llm::{KeychainResolver, build_provider};
+use crate::llm::{BuildOpts, KeychainResolver, build_provider_with};
 use crate::native::NativePorts;
 use crate::pipeline::{DynamicPipeline, LlmOverrides, SharedSettings, read};
 use acta_audio::processing::voiceprints::rename_speaker;
@@ -598,7 +598,12 @@ impl AppCore {
         }
         let settings = self.settings();
         // Sin proveedor (o con uno que no arranca) las sugerencias van sin nombre.
-        let namer = match build_provider(&settings, self.factory.as_ref(), settings.llm.naming_provider.as_ref()) {
+        let namer = match build_provider_with(
+            &settings,
+            self.factory.clone(),
+            settings.llm.naming_provider.as_ref(),
+            BuildOpts { fallback: true, ..Default::default() },
+        ) {
             Ok((_, p)) => Some(LlmGroupNamer::new(p, settings.user.display_name.clone()).with_language(settings.transcription.language.clone())),
             Err(e) => {
                 if !suggestions.is_empty() {
@@ -703,8 +708,15 @@ impl AppCore {
             .find(|t| t.id == thread_id)
             .ok_or_else(|| PortError::NotFound("No existe esa conversación.".into()))?;
         let history = self.store.list_messages(thread_id).await?;
+        let explicit = provider_id.is_some();
         let (settings, wanted) = self.one_off_provider(provider_id, model)?;
-        let (cfg, provider) = build_provider(&settings, self.factory.as_ref(), wanted.as_ref())?;
+        // Con proveedor pedido a mano («Reintentar con…» / selector) no hay respaldo.
+        let (cfg, provider) = build_provider_with(
+            &settings,
+            self.factory.clone(),
+            wanted.as_ref(),
+            BuildOpts { fallback: !explicit, ..Default::default() },
+        )?;
         let user_message = ChatMessage {
             id: ChatMessageId::new(),
             thread_id,
@@ -828,8 +840,14 @@ impl AppCore {
             return Err(PortError::InvalidInput("Escribe una pregunta.".into()));
         }
         let segments = self.live_transcript_get(session_id).await?.segments;
+        let explicit = provider_id.is_some();
         let (settings, wanted) = self.one_off_provider(provider_id, model)?;
-        let (_, provider) = build_provider(&settings, self.factory.as_ref(), wanted.as_ref())?;
+        let (_, provider) = build_provider_with(
+            &settings,
+            self.factory.clone(),
+            wanted.as_ref(),
+            BuildOpts { fallback: !explicit, ..Default::default() },
+        )?;
         let request =
             acta_llm::live::live_ask_request(&segments, &question, &settings.user.display_name, &settings.transcription.language);
         let request_id = ChatMessageId::new().to_string();
@@ -1259,7 +1277,12 @@ async fn suggest_group_title(
     if page.items.is_empty() {
         return Err(PortError::InvalidInput("El grupo aún no tiene reuniones de las que sacar un título.".into()));
     }
-    let (_, provider) = build_provider(&settings, factory.as_ref(), settings.llm.naming_provider.as_ref())?;
+    let (_, provider) = build_provider_with(
+        &settings,
+        factory,
+        settings.llm.naming_provider.as_ref(),
+        BuildOpts { fallback: true, ..Default::default() },
+    )?;
     let mut metas = Vec::new();
     for m in &page.items {
         let summary = store.get_minutes(m.id).await?.map(|x| x.summary_md).unwrap_or_default();

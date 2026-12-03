@@ -122,7 +122,7 @@ impl LlmProvider for ClaudeCliProvider {
         let out = run_supervised(cmd, Some(prompt.into_bytes()), self.timeout).await?;
         if !out.status.success() {
             let code = out.status.code().map_or("señal".to_string(), |c| c.to_string());
-            let detail = if out.stderr.is_empty() { tail(&out.stdout) } else { tail(&out.stderr) };
+            let detail = cli_failure_detail(&out.stdout, &out.stderr);
             return Err(PortError::Unavailable(format!("claude terminó con error (código {code}): {detail}")));
         }
         parse_output(&out.stdout)
@@ -264,6 +264,28 @@ JSON
         let bin = fake_script(dir.path(), "claude", "echo 'Invalid API key' >&2\nexit 2\n");
         let e = provider(bin, None, &[]).complete(req(false)).await.expect_err("err");
         assert!(matches!(e, PortError::Unavailable(m) if m.contains("código 2") && m.contains("Invalid API key")));
+    }
+
+    #[tokio::test]
+    #[cfg_attr(not(unix), ignore = "el binario falso es un script #!/bin/sh")]
+    async fn nonzero_exit_with_json_on_stdout_shows_result_not_trailing_stats() {
+        let dir = tempfile::tempdir().expect("dir");
+        // Motivo al principio del JSON; al final, estadísticas largas (como el CLI real).
+        let padding = "z".repeat(800);
+        let body = format!(
+            r#"{{"type":"result","is_error":true,"result":"You've hit your limit · resets 8pm","depth":0,"spawned_by_subagents":0,"padding":"{padding}"}}"#
+        );
+        let json_path = dir.path().join("out.json");
+        std::fs::write(&json_path, &body).expect("json");
+        let bin = fake_script(
+            dir.path(),
+            "claude",
+            &format!("cat > /dev/null\ncat '{}'\nexit 1\n", json_path.display()),
+        );
+        let e = provider(bin, None, &[]).complete(req(false)).await.expect_err("err");
+        let PortError::Unavailable(m) = e else { panic!("{e:?}") };
+        assert!(m.contains("código 1") && m.contains("You've hit your limit"), "{m}");
+        assert!(!m.contains("spawned_by_subagents") && !m.contains("padding"), "{m}");
     }
 
     #[tokio::test]

@@ -296,6 +296,11 @@ Reglas comunes de los CLI:
 - Se lanzan **solo** con `acta_llm::process::run_supervised` (ya hecho y testeado).
 - Variables extra con `extra_env` (por ejemplo `CLAUDE_CONFIG_DIR`, si el `claude` del usuario es un alias que la fija).
 - Las apps GUI **no heredan el PATH**. `llm_cli_detect` resuelve las rutas con `zsh -lc 'command -v claude'`, también supervisado.
+- Si el CLI termina con código ≠ 0, el motivo se saca de `result` / `error` / `errors` del JSON de stdout (principio del texto), no de las estadísticas del final; si no hay JSON útil, stderr y luego el principio de stdout (`providers/common.rs::cli_failure_detail`).
+
+### 7.2.1 Respaldo entre proveedores
+
+Si el proveedor elegido falla con `Unavailable` o timeout (no con JSON inválido ni cancelación), y `Settings.llm.fallback` está encendido (de fábrica sí), se prueban en orden los demás **activados**, una vez cada uno (`FallbackProvider` en `acta-llm`). Privacidad: un proveedor local (`builtIn` u OpenAI-compatible en este equipo o en la red local) **nunca** cae a uno en la nube. Con «Reintentar con…» / override explícito no hay respaldo. Tras el primer éxito en un mismo procesado, los pasos siguientes empiezan por el que funcionó; el acta se anota con ese proveedor/modelo.
 
 ### 7.3 Esquemas
 

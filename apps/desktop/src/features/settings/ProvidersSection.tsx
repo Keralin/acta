@@ -10,7 +10,7 @@ import { PresetGallery } from "../providers/PresetGallery";
 import { NAN_REFERRAL_URL, NAN_UNMETERED, PRESETS, PRESET_ORDER, assignAll, brandOf, createFromPreset, presetOf, upsertPreset, type PresetId } from "../providers/presets";
 import { BrandLogo } from "../../shared/brand/BrandLogo";
 import { Button, Disclosure, IconButton, Select, Spinner, StatusDot, Stepper, Switch, errorMessage } from "../../shared/ui/ui";
-import { Field, Group, Row, Section } from "./fields";
+import { Field, Group, Row, Section, ToggleRow } from "./fields";
 
 const EFFORTS: { v: string; l: string }[] = [
   { v: "", l: "Por defecto" },
@@ -336,6 +336,12 @@ export function ProvidersSection({ llm, tests, onChange, onTest, onDetect, detec
         {task("Acta", "Resumen, decisiones, tareas y escaleta.", "el acta", "minutesProvider")}
         {task("Chat", "Las respuestas de «Preguntar».", "el chat", "chatProvider")}
         {task("Nombres de grupo", "Títulos para los grupos sugeridos.", "los nombres de grupo", "namingProvider")}
+        <ToggleRow
+          label="Si falla, probar con otro proveedor"
+          hint="Solo entre los que tienes activados. Si eliges un modelo local, el texto nunca pasa a uno en la nube."
+          checked={llm.fallback}
+          onChange={(fallback) => onChange({ ...llm, fallback })}
+        />
       </Group>
 
       <div className="settings-group">
