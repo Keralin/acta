@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acta-audio"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "acta-core",
  "acta-store",
@@ -22,7 +22,7 @@ dependencies = [
 
 [[package]]
 name = "acta-core"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "async-trait",
  "futures",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "acta-desktop"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "acta-audio",
  "acta-core",
@@ -67,7 +67,7 @@ dependencies = [
 
 [[package]]
 name = "acta-llm"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "acta-core",
  "async-trait",
@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "acta-mac-bridge"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "acta-core",
  "async-trait",
@@ -108,7 +108,7 @@ dependencies = [
 
 [[package]]
 name = "acta-store"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "acta-core",
  "async-trait",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "acta-win"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "acta-win-bridge"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "acta-core",
  "acta-mac-bridge",
