@@ -552,6 +552,40 @@ fn scan_incomplete_ignores_finished_sessions_and_empty_root() {
 }
 
 #[test]
+fn orphan_meeting_folders_without_audio_are_discarded_but_audio_is_never_touched() {
+    use acta_audio::recovery::{discard_orphan, orphan_dirs, scan_incomplete};
+    let root = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(root.path());
+    let empty = MeetingId::from_u128(7);
+    std::fs::create_dir_all(layout.meeting_dir(empty).join("transcript")).unwrap();
+    std::fs::write(layout.meeting_dir(empty).join("transcript/segments-system.json"), b"{}").unwrap();
+    let with_audio = MeetingId::from_u128(8);
+    std::fs::create_dir_all(layout.track_dir(with_audio, Track::Mic)).unwrap();
+    std::fs::write(layout.segment_path(with_audio, Track::Mic, 0), b"RIFF").unwrap();
+
+    // Ninguna de las dos tiene manifiesto ni, por tanto, sesión que recuperar.
+    assert!(scan_incomplete(&layout).unwrap().is_empty());
+    let mut ids = orphan_dirs(&layout).unwrap();
+    ids.sort();
+    assert_eq!(ids, vec![empty, with_audio]);
+
+    assert!(discard_orphan(&layout, empty).unwrap());
+    assert!(!layout.meeting_dir(empty).exists(), "los restos vacíos se limpian");
+    assert!(!discard_orphan(&layout, with_audio).unwrap());
+    assert!(layout.meeting_dir(with_audio).exists(), "el audio nunca se borra");
+
+    // Capturas, ficheros desconocidos o un manifiesto: tampoco se tocan.
+    for (n, file) in [(9, "captures/000001-keyword.jpg"), (10, "notas.txt"), (11, "audio/mix.m4a")] {
+        let id = MeetingId::from_u128(n);
+        let path = layout.meeting_dir(id).join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"x").unwrap();
+        assert!(!discard_orphan(&layout, id).unwrap(), "{file}");
+        assert!(path.exists(), "{file}");
+    }
+}
+
+#[test]
 fn concat_builds_aligned_track_wavs_and_limited_mix() {
     use acta_audio::concat::{concat_track, finalize_audio, mixdown};
     let root = tempfile::tempdir().unwrap();

@@ -102,6 +102,7 @@ Adaptador de cada puerto:
    │             ▼                                 ▼                             │
    │         Processing ◀──── CaptureFinalized ── Stopping ◀────────────────────┘
    │             │ ProcessingFinished                     Stop / AutoStopDue / Fatal
+   │             ├─ ProcessingCancelled ─▶ Idle (se borró la reunión)
    │  Dismiss    ▼
    ├──────── Ready
    └──────── Failed ◀── ProcessingFailed / RecoveryFailed
@@ -112,6 +113,7 @@ Reglas que no son obvias:
 | Regla | Detalle |
 |---|---|
 | No bloquea | Desde `Processing`, `Ready` y `Failed` se puede pasar a `Detected` o `Recording`. Los eventos de procesado de **otra** reunión se ignoran (`Ok`, sin efectos). |
+| Borrar mientras procesa | `ProcessingCancelled` corta el trabajo (pendiente o en marcha) y vuelve a `Idle`; no es un fallo y no se emite `ProcessingFailed`. |
 | Pregunta de parada | `MeetingEnded` o `SilenceDetected` en `Recording` abren `stopPrompt`. Si ya hay una pregunta abierta, no se abre otra. Accept lleva a `Stopping{MeetingEndedConfirmed}`. Decline cierra la pregunta y se sigue grabando. |
 | Fatal | Si hay un `Fatal` en `Recording` o `Paused`, se pasa a `Stopping{Error}`: se procesa lo que haya, **no se tira el audio**. |
 | Prompt caducado | Una respuesta a un `promptId` que no es el abierto da `Err`. |

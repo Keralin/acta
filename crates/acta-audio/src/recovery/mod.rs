@@ -22,6 +22,59 @@ use std::fs::OpenOptions;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 
+/// Carpetas de reunión sin manifiesto. Pueden ser restos de un borrado que un
+/// paso de procesado volvió a crear al escribir; quien las use decide si
+/// tienen fila en la base de datos.
+pub fn orphan_dirs(layout: &DataLayout) -> PortResult<Vec<MeetingId>> {
+    let entries = match std::fs::read_dir(layout.meetings_dir()) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(id) = name.parse::<MeetingId>() else {
+            continue;
+        };
+        if !entry.path().is_dir() || layout.manifest_path(id).exists() {
+            continue;
+        }
+        found.push(id);
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// True si dentro solo hay datos que el procesado sabe volver a crear (`.json` y
+/// `.jsonl`). Con cualquier otra cosa (audio, capturas, enlaces, algo desconocido) o
+/// si no se puede leer, la carpeta no se toca.
+fn only_regenerable(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    entries.into_iter().all(|entry| {
+        let Ok(entry) = entry else { return false };
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => only_regenerable(&entry.path()),
+            Ok(t) if t.is_file() => {
+                let name = entry.file_name().to_string_lossy().to_lowercase();
+                name.ends_with(".json") || name.ends_with(".jsonl")
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Borra la carpeta si no tiene manifiesto y solo quedan datos regenerables.
+/// Devuelve si la borró.
+pub fn discard_orphan(layout: &DataLayout, id: MeetingId) -> std::io::Result<bool> {
+    let dir = layout.meeting_dir(id);
+    if layout.manifest_path(id).exists() || !only_regenerable(&dir) {
+        return Ok(false);
+    }
+    std::fs::remove_dir_all(&dir)?;
+    Ok(true)
+}
+
 /// Reuniones cuyo manifiesto quedó en `Recording`/`Paused`.
 pub fn scan_incomplete(layout: &DataLayout) -> PortResult<Vec<MeetingId>> {
     let dir = layout.meetings_dir();
@@ -36,6 +89,10 @@ pub fn scan_incomplete(layout: &DataLayout) -> PortResult<Vec<MeetingId>> {
         let Ok(id) = name.parse::<MeetingId>() else {
             continue;
         };
+        // Sin manifiesto no hay sesión que recuperar: los restos se ignoran.
+        if !layout.manifest_path(id).exists() {
+            continue;
+        }
         match read_manifest(layout, id) {
             Ok(m) if matches!(m.status, ManifestStatus::Recording | ManifestStatus::Paused) => {
                 found.push(id)

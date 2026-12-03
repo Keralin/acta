@@ -7,14 +7,15 @@ import { usePopover } from "../../shared/ui/usePopover";
 
 interface Props {
   meetingId: MeetingId;
-  hasTranscript: boolean;
+  /** Hay texto definitivo o provisional que descargar (lo decide el backend). */
+  hasText: boolean;
   hasAudio: boolean;
   /** Resultado de cada acción: `ok` con un aviso o `error` con el motivo. */
   onResult(r: { ok: string } | { error: string }): void;
 }
 
 /** «Descargar»: transcripción (.txt / .md), audio y carpeta de la reunión. */
-export function MeetingFilesMenu({ meetingId, hasTranscript, hasAudio, onResult }: Props) {
+export function MeetingFilesMenu({ meetingId, hasText, hasAudio, onResult }: Props) {
   const api = useApi();
   const { open, setOpen, close, root, trigger } = usePopover<HTMLSpanElement>();
   const menu = useRef<HTMLDivElement>(null);
@@ -35,10 +36,11 @@ export function MeetingFilesMenu({ meetingId, hasTranscript, hasAudio, onResult 
       </button>
       {open ? (
         <div ref={menu} role="menu" aria-label="Descargar" tabIndex={-1} className="menu glass-thick">
-          <button type="button" role="menuitem" className="menu-item" disabled={!hasTranscript} onClick={() => run(() => api.meetingExportTranscript(meetingId, "txt").then(() => saved))}>
+          {!hasText ? <p className="menu-note">Aún no hay texto que descargar.</p> : null}
+          <button type="button" role="menuitem" className="menu-item" disabled={!hasText} title={hasText ? undefined : "Aún no hay texto que descargar."} onClick={() => run(() => api.meetingExportTranscript(meetingId, "txt").then(() => saved))}>
             Transcripción (.txt)
           </button>
-          <button type="button" role="menuitem" className="menu-item" disabled={!hasTranscript} onClick={() => run(() => api.meetingExportTranscript(meetingId, "md").then(() => saved))}>
+          <button type="button" role="menuitem" className="menu-item" disabled={!hasText} title={hasText ? undefined : "Aún no hay texto que descargar."} onClick={() => run(() => api.meetingExportTranscript(meetingId, "md").then(() => saved))}>
             Transcripción (.md)
           </button>
           <button type="button" role="menuitem" className="menu-item" disabled={!hasAudio} onClick={() => run(() => api.meetingExportAudio(meetingId).then(() => saved))}>
