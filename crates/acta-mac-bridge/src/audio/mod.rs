@@ -19,10 +19,11 @@ use acta_core::time::UnixMs;
 use acta_core::{EventStream, PortError, PortResult};
 use async_trait::async_trait;
 use base64::Engine;
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// Tope de la parada previa al rearmar (si el sidecar no contesta, se sigue).
@@ -166,21 +167,82 @@ async fn recapture(client: &SidecarClient, state: &Mutex<State>) -> PortResult<O
 }
 
 /// Rearma con el sidecar vivo: para lo que quedara a medias y repite el
-/// arranque (y la pausa). Si la parada falla o tarda se sigue igual.
-async fn rearm_capture(client: &SidecarClient, state: &Mutex<State>) -> PortResult<UnixMs> {
-    if let Err(e) = client.call(Command::CaptureStop, Some(REARM_STOP_TIMEOUT)).await {
+/// arranque (y la pausa). Si la parada falla o tarda se sigue igual. Deja en
+/// `pending` lo que el sidecar publicó mientras tanto, ya en orden (ver
+/// [`order_rearm`]), con el `Restarted` en su sitio.
+async fn rearm_capture(
+    client: &SidecarClient,
+    state: &Mutex<State>,
+    rx: &mut broadcast::Receiver<SidecarMessage>,
+    pending: &mut VecDeque<Pending>,
+) -> PortResult<UnixMs> {
+    let stopped = client.call(Command::CaptureStop, Some(REARM_STOP_TIMEOUT)).await;
+    if let Err(e) = &stopped {
         tracing::debug!("rearm: capture.stop previo: {e}");
     }
+    // Lo publicado antes de la respuesta a capture.stop es de la captura vieja.
+    let old = published(rx);
     let restarted = recapture(client, state).await;
+    let after = published(rx);
     if lock(state).args.is_none() {
         // Se paró la grabación mientras se rearmaba: el micro no puede quedarse abierto.
+        pending.extend(old.into_iter().chain(after).map(Pending::Sidecar));
         let _ = client.call(Command::CaptureStop, Some(REARM_STOP_TIMEOUT)).await;
         return Err(PortError::Unavailable("la grabación se paró mientras se rearmaba".into()));
     }
-    match restarted? {
-        Some(restarted_at) => Ok(restarted_at),
-        None => Err(PortError::Unavailable("no hay una captura en curso que rearmar".into())),
+    match restarted {
+        Ok(Some(restarted_at)) => {
+            pending.extend(order_rearm(old, after, stopped.is_ok(), restarted_at));
+            Ok(restarted_at)
+        }
+        other => {
+            pending.extend(old.into_iter().chain(after).map(Pending::Sidecar));
+            match other {
+                Err(e) => Err(e),
+                _ => Err(PortError::Unavailable("no hay una captura en curso que rearmar".into())),
+            }
+        }
     }
+}
+
+/// Lo que espera turno para salir por el stream, por delante del sidecar.
+#[derive(Debug)]
+enum Pending {
+    Sidecar(SidecarMessage),
+    Audio(AudioEvent),
+}
+
+/// Todo lo ya publicado por el sidecar y sin leer.
+fn published(rx: &mut broadcast::Receiver<SidecarMessage>) -> Vec<SidecarMessage> {
+    let mut out = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(m) => out.push(m),
+            Err(TryRecvError::Lagged(n)) => tracing::warn!("audio consumer lagged {n} sidecar messages"),
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return out,
+        }
+    }
+}
+
+/// Orden de salida de un rearme: el audio atrasado de la captura vieja va ANTES
+/// de `Restarted` (sus `pts_us` son del origen viejo: detrás caería en otro
+/// minuto y taparía el audio nuevo) y el de la nueva, DESPUÉS. Si la parada no
+/// llegó a contestar, en `after` puede quedar audio viejo: el nuevo empieza en
+/// el primer frame con `seq` 0.
+fn order_rearm(old: Vec<SidecarMessage>, after: Vec<SidecarMessage>, stopped: bool, restarted_at: UnixMs) -> Vec<Pending> {
+    let is_first = |m: &SidecarMessage| matches!(m, SidecarMessage::Event(e) if matches!(&e.event, Event::AudioFrame(f) if f.seq == 0));
+    let split = if stopped { 0 } else { after.iter().position(is_first).unwrap_or(after.len()) };
+    let mut out: Vec<Pending> = old.into_iter().map(Pending::Sidecar).collect();
+    for (i, m) in after.into_iter().enumerate() {
+        if i == split {
+            out.push(Pending::Audio(AudioEvent::Restarted { restarted_at }));
+        }
+        out.push(Pending::Sidecar(m));
+    }
+    if !out.iter().any(|p| matches!(p, Pending::Audio(_))) {
+        out.push(Pending::Audio(AudioEvent::Restarted { restarted_at }));
+    }
+    out
 }
 
 #[async_trait]
@@ -218,12 +280,24 @@ impl AudioSource for MacAudioSource {
         let client = self.client.clone();
         let state = self.state.clone();
         let (stream, handle) = spawn_stream(move |tx| async move {
+            let mut pending: VecDeque<Pending> = VecDeque::new();
             loop {
                 let msg = tokio::select! {
                     biased;
                     _ = &mut drain_rx => {
                         // Todo lo publicado antes de la respuesta a capture.stop
                         // ya está en el broadcast: se entrega y se termina.
+                        for p in pending {
+                            let ev = match p {
+                                Pending::Audio(ev) => Some(ev),
+                                Pending::Sidecar(SidecarMessage::Event(env)) => map_event(env.event),
+                                Pending::Sidecar(_) => None,
+                            };
+                            if let Some(ev) = ev
+                                && tx.send(ev).await.is_err() {
+                                    return;
+                                }
+                        }
                         while let Ok(SidecarMessage::Event(env)) = rx.try_recv() {
                             if let Some(ev) = map_event(env.event)
                                 && tx.send(ev).await.is_err() {
@@ -233,20 +307,20 @@ impl AudioSource for MacAudioSource {
                         return;
                     }
                     Some(reply) = rearm_rx.recv() => {
-                        match rearm_capture(&client, &state).await {
-                            Ok(restarted_at) => {
-                                let sent = tx.send(AudioEvent::Restarted { restarted_at }).await.is_ok();
-                                let _ = reply.send(Ok(restarted_at));
-                                if !sent {
-                                    return;
-                                }
-                            }
-                            Err(e) => {
-                                let _ = reply.send(Err(e));
-                            }
-                        }
+                        let restarted = rearm_capture(&client, &state, &mut rx, &mut pending).await;
+                        let _ = reply.send(restarted);
                         continue;
                     }
+                    () = std::future::ready(()), if !pending.is_empty() => match pending.pop_front() {
+                        Some(Pending::Sidecar(m)) => Ok(m),
+                        Some(Pending::Audio(ev)) => {
+                            if tx.send(ev).await.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                        None => continue,
+                    },
                     msg = rx.recv() => msg,
                 };
                 let ev = match msg {
@@ -381,5 +455,36 @@ mod tests {
         let mut f = frame("AQD+/w==");
         f.format = "f32le".into();
         assert!(decode_frame(&f).is_err());
+    }
+
+    fn sidecar_frame(seq: u64) -> SidecarMessage {
+        let mut f = frame("AQD+/w==");
+        f.seq = seq;
+        SidecarMessage::Event(crate::protocol::EventEnvelope { ts: 0, event: Event::AudioFrame(f) })
+    }
+
+    /// `"r"` es `Restarted`; un número, el `seq` de un frame.
+    fn shape(out: &[Pending]) -> Vec<String> {
+        out.iter()
+            .map(|p| match p {
+                Pending::Audio(_) => "r".into(),
+                Pending::Sidecar(SidecarMessage::Event(e)) => match &e.event {
+                    Event::AudioFrame(f) => f.seq.to_string(),
+                    _ => "?".into(),
+                },
+                Pending::Sidecar(_) => "?".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rearm_puts_restarted_between_the_old_and_the_new_audio() {
+        let at = UnixMs(1);
+        let f = sidecar_frame;
+        assert_eq!(shape(&order_rearm(vec![f(8), f(9)], vec![f(0), f(1)], true, at)), ["8", "9", "r", "0", "1"]);
+        assert_eq!(shape(&order_rearm(vec![f(8)], vec![], true, at)), ["8", "r"]);
+        // La parada no contestó a tiempo: el audio viejo llega con el arranque.
+        assert_eq!(shape(&order_rearm(vec![f(8)], vec![f(9), f(10), f(0), f(1)], false, at)), ["8", "9", "10", "r", "0", "1"]);
+        assert_eq!(shape(&order_rearm(vec![], vec![f(9)], false, at)), ["9", "r"]);
     }
 }
