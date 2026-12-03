@@ -21,15 +21,17 @@ use acta_core::permissions::PermissionKind;
 use acta_core::processing::ProcessingStep;
 use acta_core::recording::{
     AudioFormat, AutoStopPolicy, CaptureRequest, Effect, HealthIssue, HealthWarning, IdSource, ManifestStatus,
-    MicTarget, PromptKind, RandomIds, SessionEvent, SessionState, StopReason, SystemTarget, Track,
+    MicTarget, PromptKind, RandomIds, SessionEvent, SessionState, StopReason, SystemTarget, Track, TrackInfo,
+    stalled_gave_up_message, stalled_retrying_message,
 };
-use acta_core::screen::{Capture, CaptureReason, CapturedFrame, ScreenCaptureRequest, ScreenEvent};
+use acta_core::screen::{Capture, CaptureReason, CapturedFrame, ScreenCaptureRequest, ScreenCapturer, ScreenEvent};
 use acta_core::settings::Settings;
 use acta_core::time::{MediaMs, UnixMs};
 use acta_core::{PortError, PortResult};
 use futures::StreamExt;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::broadcast;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
@@ -68,6 +70,64 @@ fn warning_key(issue: &HealthIssue) -> String {
 /// concedido a mitad de reunión, ventana que aún no existía...).
 pub(crate) const SCREEN_RETRY_MS: i64 = 10_000;
 
+/// Esperas (ms) antes de cada rearme de una pista parada: la primera cuenta
+/// desde que sale el aviso `TrackStalled` (que ya espera 3 s sin frames) y las
+/// siguientes desde el intento anterior. Máximo tantos intentos como esperas.
+pub(crate) const REARM_DELAYS_MS: [i64; 3] = [5_000, 15_000, 30_000];
+/// Tras el último intento se espera esto; si la pista sigue parada, se rinde.
+const REARM_GIVE_UP_AFTER_MS: i64 = 30_000;
+/// Tope de un rearme entero (parar + arrancar). No bloquea el actor: va en una tarea.
+const REARM_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Rearme automático de la captura de audio de la grabación en curso.
+#[derive(Default)]
+struct RearmState {
+    attempts: u32,
+    last_attempt: Option<UnixMs>,
+    in_flight: bool,
+    gave_up: bool,
+}
+
+/// Pista a la que se refiere un aviso de salud de pista (para el registro).
+fn health_track(issue: &HealthIssue) -> Option<Track> {
+    match issue {
+        HealthIssue::TrackStalled { track }
+        | HealthIssue::TrackAllZeros { track }
+        | HealthIssue::SegmentsStalled { track } => Some(*track),
+        _ => None,
+    }
+}
+
+/// Deja en el log cuándo aparece y desaparece cada aviso de salud de pista:
+/// pista, cuánto hace que no llega un frame y si llegó alguno alguna vez
+/// (distingue «nunca arrancó» de «se paró»).
+fn log_track_warnings(warnings: &[HealthWarning], infos: &[Option<TrackInfo>], now: UnixMs) {
+    for (w, info) in warnings.iter().zip(infos) {
+        let Some(track) = health_track(&w.issue) else { continue };
+        let issue = warning_key(&w.issue);
+        let (ms_since_frame, frames) = info.map_or((0, 0), |i| (i.ms_since_frame, i.frames));
+        if w.cleared {
+            tracing::info!(
+                track = track.as_str(),
+                issue = %issue,
+                lasted_ms = now.since(w.since).max(0),
+                ms_since_frame,
+                frames,
+                "aviso de salud de la pista resuelto"
+            );
+        } else {
+            tracing::warn!(
+                track = track.as_str(),
+                issue = %issue,
+                ms_since_frame,
+                frames,
+                any_frame = frames > 0,
+                "aviso de salud de la pista"
+            );
+        }
+    }
+}
+
 fn forward<T: Send + 'static>(
     mut stream: EventStream<T>,
     tx: UnboundedSender<Msg>,
@@ -93,6 +153,8 @@ struct Recording {
     tasks: Vec<JoinHandle<()>>,
     speakers_on: bool,
     screen_on: bool,
+    /// Hay un arranque de la captura de pantalla en curso (en una tarea).
+    screen_starting: bool,
     /// Petición de captura de pantalla pendiente de arrancar (falló al
     /// empezar) y cuándo reintentarla.
     screen_retry: Option<(ScreenCaptureRequest, UnixMs)>,
@@ -101,6 +163,9 @@ struct Recording {
     screen_sharing: bool,
     capture_count: u32,
     gate: CaptureGate,
+    rearm: RearmState,
+    /// Transcripción en vivo de esta grabación (recibe el silencio de Teams).
+    live_session: Option<Arc<crate::live::LiveSession>>,
 }
 
 pub(crate) struct Actor {
@@ -313,8 +378,18 @@ impl Actor {
                     if let Err(e) = append_jsonl(&path, &signal) {
                         tracing::warn!("no se pudo guardar la señal de hablante: {e}");
                     }
+                    if let Some(session) = &r.live_session {
+                        let at = lock(&r.core).wall_to_media(signal.at());
+                        session.on_speaker_signal(&signal, at.0);
+                    }
                 }
             }
+            Msg::Rearmed { gen_id, result } => {
+                if self.current_gen(gen_id) {
+                    self.on_rearmed(result);
+                }
+            }
+            Msg::ScreenStarted { gen_id, req, at, result } => self.on_screen_started(gen_id, req, at, result).await,
             Msg::Screen { gen_id, event } => {
                 if self.current_gen(gen_id) {
                     self.on_screen(event).await;
@@ -415,17 +490,144 @@ impl Actor {
                 let _ = self.apply(SessionEvent::PromptExpired { prompt_id, at: now }).await;
             }
         }
-        self.retry_screen(now).await;
+        self.retry_screen(now);
         let free = (self.ports.disk_free)(self.ports.layout.root());
         let Some(rec) = self.rec.as_mut() else { return };
         let auto = rec.autostop.on_tick(now);
-        let warnings = lock(&rec.core).watchdog.tick(now, free);
+        let (warnings, infos) = {
+            let mut core = lock(&rec.core);
+            let warnings = core.watchdog.tick(now, free);
+            let infos: Vec<Option<TrackInfo>> = warnings
+                .iter()
+                .map(|w| health_track(&w.issue).and_then(|t| core.watchdog.track_info(t, now)))
+                .collect();
+            (warnings, infos)
+        };
+        log_track_warnings(&warnings, &infos, now);
         self.handle_warnings(warnings);
+        self.maybe_rearm(now);
         if let Some(ev) = auto {
             let _ = self.apply(ev).await;
         }
         if self.rec.is_some() {
             self.emit_snapshot();
+        }
+    }
+
+    /// Si una pista lleva parada (sin frames, no silencio: el silencio real
+    /// llega como frames con ceros y no sale como `TrackStalled`) unos segundos,
+    /// rearma la captura sin cerrar la reunión ni perder lo grabado. Hasta 3
+    /// intentos con espera creciente; el contador se reinicia al volver el
+    /// audio. Nunca en pausa, con la grabación parando o con permiso denegado.
+    /// El rearme va en una tarea: el actor no espera a `capture.stop/start`.
+    fn maybe_rearm(&mut self, now: UnixMs) {
+        let stalled: Vec<(Track, UnixMs)> = self
+            .warnings
+            .iter()
+            .filter(|w| !w.cleared)
+            .filter_map(|w| match &w.issue {
+                HealthIssue::TrackStalled { track } => Some((*track, w.since)),
+                _ => None,
+            })
+            .collect();
+        let denied = self.warnings.iter().any(|w| {
+            matches!(
+                &w.issue,
+                HealthIssue::PermissionMissing { permission: PermissionKind::Microphone | PermissionKind::SystemAudio }
+            )
+        });
+        if !matches!(self.state, SessionState::Recording(_)) {
+            return;
+        }
+        let Some(rec) = self.rec.as_mut() else { return };
+        if stalled.is_empty() {
+            if !rec.rearm.in_flight {
+                if rec.rearm.attempts > 0 {
+                    tracing::info!(attempts = rec.rearm.attempts, "el audio ha vuelto tras rearmar la captura");
+                }
+                rec.rearm = RearmState::default();
+            }
+            return;
+        }
+        if denied || rec.rearm.in_flight {
+            return;
+        }
+        let Some(&wait_ms) = REARM_DELAYS_MS.get(rec.rearm.attempts as usize) else {
+            if !rec.rearm.gave_up && rec.rearm.last_attempt.is_some_and(|t| now.since(t) >= REARM_GIVE_UP_AFTER_MS) {
+                rec.rearm.gave_up = true;
+                tracing::warn!(attempts = rec.rearm.attempts, "la pista sigue parada tras todos los reintentos: se deja el aviso");
+                let ws = stalled
+                    .iter()
+                    .map(|&(track, since)| HealthWarning {
+                        issue: HealthIssue::TrackStalled { track },
+                        since,
+                        cleared: false,
+                        message: stalled_gave_up_message(track),
+                    })
+                    .collect();
+                self.handle_warnings(ws);
+            }
+            return;
+        };
+        let since = stalled.iter().map(|&(_, s)| s).min().unwrap_or(now);
+        if now.since(rec.rearm.last_attempt.unwrap_or(since)) < wait_ms {
+            return;
+        }
+        rec.rearm.attempts += 1;
+        rec.rearm.last_attempt = Some(now);
+        rec.rearm.in_flight = true;
+        let attempt = rec.rearm.attempts;
+        let gen_id = rec.gen_id;
+        lock(&rec.core).set_rearming(true);
+        tracing::warn!(
+            attempt,
+            of = REARM_DELAYS_MS.len(),
+            tracks = ?stalled.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(),
+            stalled_ms = now.since(since).max(0),
+            "pista parada: se rearma la captura de audio"
+        );
+        let audio = self.ports.audio.clone();
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let result = match tokio::time::timeout(REARM_TIMEOUT, audio.rearm()).await {
+                Ok(r) => r,
+                Err(_) => Err(PortError::Timeout("el rearme de la captura tardó demasiado".into())),
+            };
+            let _ = tx.send(Msg::Rearmed { gen_id, result });
+        });
+        let ws = stalled
+            .iter()
+            .map(|&(track, since)| HealthWarning {
+                issue: HealthIssue::TrackStalled { track },
+                since,
+                cleared: false,
+                message: stalled_retrying_message(track),
+            })
+            .collect();
+        self.handle_warnings(ws);
+    }
+
+    fn on_rearmed(&mut self, result: PortResult<UnixMs>) {
+        let now = self.now();
+        let Some(rec) = self.rec.as_mut() else { return };
+        rec.rearm.in_flight = false;
+        match result {
+            Ok(restarted_at) => {
+                tracing::info!(attempt = rec.rearm.attempts, restarted_at = restarted_at.0, "captura de audio rearmada");
+            }
+            Err(e) => {
+                lock(&rec.core).set_rearming(false);
+                tracing::warn!(attempt = rec.rearm.attempts, "no se pudo rearmar la captura de audio: {e}");
+                if matches!(e, PortError::PermissionDenied(_) | PortError::NotImplemented(_)) {
+                    // Reintentar no lo arregla: se pasa a «rendido» tras la espera final.
+                    rec.rearm.attempts = REARM_DELAYS_MS.len() as u32;
+                    rec.rearm.last_attempt = Some(now);
+                } else {
+                    // Un rearme fallido puede haber dejado la captura parada, también la
+                    // pista que iba bien: no se rinde, reintenta con la última espera.
+                    rec.rearm.attempts = rec.rearm.attempts.min(REARM_DELAYS_MS.len() as u32 - 1);
+                }
+            }
         }
     }
 
@@ -714,12 +916,15 @@ impl Actor {
             tasks: Vec::new(),
             speakers_on: false,
             screen_on: false,
+            screen_starting: false,
             screen_retry: None,
             clipboard_on: false,
             live_on: false,
             screen_sharing: false,
             capture_count: 0,
             gate: CaptureGate::new(self.settings.screen.phash_threshold),
+            rearm: RearmState::default(),
+            live_session: live_session.clone(),
         };
 
         let request = CaptureRequest {
@@ -763,7 +968,9 @@ impl Actor {
             }
         }
         // Sin app detectada (grabación manual) se captura la pantalla principal.
-        if s.screen.enabled && self.ports.screen.is_some() {
+        if s.screen.enabled
+            && let Some(screen) = self.ports.screen.clone()
+        {
             let layout = &self.ports.layout;
             let req = ScreenCaptureRequest {
                 meeting_id,
@@ -778,7 +985,9 @@ impl Actor {
                 max_width: s.screen.max_width,
             };
             let _ = std::fs::create_dir_all(&req.candidates_dir);
-            self.start_screen(&mut rec, req, at).await;
+            // En una tarea: arrancar la captura de pantalla puede tardar y no
+            // debe retrasar el watchdog ni el resto del arranque.
+            Self::spawn_screen_start(screen, self.tx.clone(), &mut rec, req, at);
         }
         if let Some(clip) = self.ports.clipboard.clone() {
             match clip.start(self.ports.layout.captures_dir(meeting_id), s.screen.max_width).await {
@@ -820,18 +1029,55 @@ impl Actor {
         }));
     }
 
-    /// Arranca la captura de pantalla. Si falla, avisa (si es el permiso) y
-    /// deja programado el reintento: TCC puede concederse a mitad de reunión
-    /// y la ventana puede no existir todavía.
-    async fn start_screen(&mut self, rec: &mut Recording, req: ScreenCaptureRequest, at: UnixMs) {
-        let Some(screen) = self.ports.screen.clone() else { return };
+    /// Lanza el arranque de la captura de pantalla en una tarea; el resultado
+    /// vuelve como `Msg::ScreenStarted`.
+    fn spawn_screen_start(
+        screen: Arc<dyn ScreenCapturer>,
+        tx: UnboundedSender<Msg>,
+        rec: &mut Recording,
+        req: ScreenCaptureRequest,
+        at: UnixMs,
+    ) {
+        rec.screen_starting = true;
         let gen_id = rec.gen_id;
-        match screen.start(req.clone()).await {
+        tokio::spawn(async move {
+            let result = screen.start(req.clone()).await;
+            let _ = tx.send(Msg::ScreenStarted { gen_id, req, at, result });
+        });
+    }
+
+    /// Resultado del arranque de la captura de pantalla. Si falla, avisa (si es
+    /// el permiso) y deja programado el reintento: TCC puede concederse a mitad
+    /// de reunión y la ventana puede no existir todavía.
+    async fn on_screen_started(
+        &mut self,
+        gen_id: u64,
+        req: ScreenCaptureRequest,
+        at: UnixMs,
+        result: PortResult<acta_core::EventStream<ScreenEvent>>,
+    ) {
+        if !self.current_gen(gen_id) {
+            // La grabación acabó mientras arrancaba: nadie más lo va a parar.
+            if self.rec.is_none()
+                && result.is_ok()
+                && let Some(screen) = self.ports.screen.clone()
+            {
+                let _ = screen.stop().await;
+            }
+            return;
+        }
+        let Some(rec) = self.rec.as_mut() else { return };
+        rec.screen_starting = false;
+        match result {
             Ok(stream) => {
+                let was_retry = rec.screen_retry.is_some();
                 rec.screen_on = true;
                 rec.screen_retry = None;
                 rec.tasks.push(forward(stream, self.tx.clone(), move |event| Msg::Screen { gen_id, event }));
                 lock(&rec.core).watchdog.on_permission_granted(PermissionKind::ScreenRecording);
+                if was_retry {
+                    tracing::info!("la captura de pantalla ya funciona");
+                }
             }
             Err(e) => {
                 if rec.screen_retry.is_none() {
@@ -847,21 +1093,20 @@ impl Actor {
         }
     }
 
-    async fn retry_screen(&mut self, now: UnixMs) {
-        if matches!(self.state, SessionState::Paused { .. }) {
+    fn retry_screen(&mut self, now: UnixMs) {
+        if matches!(self.state, SessionState::Paused { .. }) || !self.settings.screen.enabled {
             return;
         }
-        let Some(mut rec) = self.rec.take() else { return };
+        let Some(screen) = self.ports.screen.clone() else { return };
+        let Some(rec) = self.rec.as_mut() else { return };
+        if rec.screen_starting {
+            return;
+        }
         if let Some((req, due)) = rec.screen_retry.clone()
             && now >= due
-            && self.settings.screen.enabled
         {
-            self.start_screen(&mut rec, req, now).await;
-            if rec.screen_on {
-                tracing::info!("la captura de pantalla ya funciona");
-            }
+            Self::spawn_screen_start(screen, self.tx.clone(), rec, req, now);
         }
-        self.rec = Some(rec);
     }
 
     async fn stop_capture(&mut self, meeting_id: MeetingId, reason: StopReason, at: UnixMs) {

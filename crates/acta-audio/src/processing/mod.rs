@@ -22,6 +22,7 @@ pub mod energy;
 pub mod glossary;
 pub mod language_filter;
 pub mod merge;
+pub mod mute;
 pub mod voiceprints;
 
 use crate::concat::{finalize_audio, remove_segments};
@@ -476,6 +477,10 @@ impl DefaultPipeline {
         }
         let previous = self.store.get_transcript(id).await?;
         let levels = self.track_levels(id).await;
+        // Sin manifiesto o sin señal de Teams no hay tramos silenciados.
+        let mute = read_manifest(&self.layout, id)
+            .ok()
+            .map(|m| mute::MuteTimeline::from_signals(&signals, &m));
         let mut transcript = merge_transcript(
             id,
             MergeInput {
@@ -487,6 +492,7 @@ impl DefaultPipeline {
                 voiceprints,
                 previous,
                 levels,
+                mute,
             },
         );
         self.clean_with_llm(&mut transcript).await;

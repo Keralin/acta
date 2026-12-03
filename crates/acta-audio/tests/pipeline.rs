@@ -179,7 +179,7 @@ async fn seed(layout: &DataLayout, store: &SqliteStore, id: MeetingId, mic_amp: 
     w.finish(StopReason::User, T0.plus_ms(6_000)).unwrap();
     // Señales en vivo: Teams marca a Luis hablando de 2 a 4 s; Edu es "yo".
     let sp = layout.live_speakers_path(id);
-    append_jsonl(&sp, &SpeakerSignal::Roster { participants: vec![Participant { name: "Edu Navajas".into(), is_self: true }, Participant { name: "Luis".into(), is_self: false }], at: T0 }).unwrap();
+    append_jsonl(&sp, &SpeakerSignal::Roster { participants: vec![Participant { name: "Edu Navajas".into(), is_self: true, muted: None }, Participant { name: "Luis".into(), is_self: false, muted: None }], at: T0 }).unwrap();
     append_jsonl(&sp, &SpeakerSignal::Active { names: vec!["Luis".into()], at: T0.plus_ms(2_000) }).unwrap();
     append_jsonl(&sp, &SpeakerSignal::Active { names: vec![], at: T0.plus_ms(4_000) }).unwrap();
     let sc = layout.live_screen_path(id);

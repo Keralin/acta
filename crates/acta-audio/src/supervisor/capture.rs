@@ -27,6 +27,9 @@ pub(crate) struct CaptureCore {
     meter: LevelMeter,
     last_frame_at: Option<UnixMs>,
     frames_since_levels: u32,
+    /// El supervisor ha rearmado la captura y espera el `Restarted` del
+    /// stream: ese reinicio lo ha provocado él, no ha muerto el sidecar.
+    rearming: bool,
 }
 
 pub(crate) type SharedCore = Arc<Mutex<CaptureCore>>;
@@ -43,7 +46,13 @@ impl CaptureCore {
             meter: LevelMeter::default(),
             last_frame_at: None,
             frames_since_levels: 0,
+            rearming: false,
         }
+    }
+
+    /// Marca (o desmarca) que viene un `Restarted` provocado por un rearme.
+    pub fn set_rearming(&mut self, rearming: bool) {
+        self.rearming = rearming;
     }
 
     pub fn recorded_ms(&self) -> u64 {
@@ -91,7 +100,15 @@ impl CaptureCore {
                 if let Some(w) = self.writer.as_mut() {
                     w.mark_restart(gap);
                 }
-                self.watchdog.on_audio_event(event, now);
+                if self.rearming {
+                    // Rearme del supervisor: el hueco ya se tapa con silencio y
+                    // el aviso de pista parada sigue hasta que vuelvan los
+                    // frames (si se reiniciara el contador de «sin frames», el
+                    // aviso parpadearía en cada intento).
+                    self.rearming = false;
+                } else {
+                    self.watchdog.on_audio_event(event, now);
+                }
                 None
             }
             other => {
