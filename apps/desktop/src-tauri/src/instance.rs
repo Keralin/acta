@@ -2,8 +2,7 @@
 //! app instalada y una de desarrollo, o un relanzamiento tras actualizar)
 //! crea SU icono en la barra de menús: dos iconos de acta a la vez.
 
-use std::fs::File;
-use std::os::fd::AsRawFd;
+use std::fs::{File, TryLockError};
 use std::path::Path;
 
 /// Candado exclusivo sobre `acta.lock`; el sistema lo libera al morir el proceso.
@@ -20,7 +19,7 @@ pub enum Acquire {
     /// Otra acta ya tiene el candado.
     AlreadyRunning,
     /// No se pudo abrir/bloquear el fichero (carpeta ilegible, sistema de
-    /// ficheros sin flock): no es "otra acta", hay que arrancar igualmente.
+    /// ficheros sin soporte de bloqueo): no es "otra acta", hay que arrancar igualmente.
     Unavailable,
 }
 
@@ -29,13 +28,10 @@ impl InstanceLock {
         let Ok(file) = File::options().create(true).truncate(false).write(true).open(root.join("acta.lock")) else {
             return Acquire::Unavailable;
         };
-        // SAFETY: `flock` sobre un descriptor abierto que vive tanto como `file`.
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-            return Acquire::Owned(Self { _file: file });
-        }
-        match std::io::Error::last_os_error().kind() {
-            std::io::ErrorKind::WouldBlock => Acquire::AlreadyRunning,
-            _ => Acquire::Unavailable,
+        match file.try_lock() {
+            Ok(()) => Acquire::Owned(Self { _file: file }),
+            Err(TryLockError::WouldBlock) => Acquire::AlreadyRunning,
+            Err(TryLockError::Error(_)) => Acquire::Unavailable,
         }
     }
 }

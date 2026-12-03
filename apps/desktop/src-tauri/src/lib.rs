@@ -80,6 +80,9 @@ async fn build_core(layout: DataLayout, handle: AppHandle) -> PortResult<AppCore
     )));
     let native = native::start(&layout).await;
     if let Some(e) = &native.error {
+        #[cfg(windows)]
+        tracing::error!("sidecar acta-win no disponible: {e}");
+        #[cfg(not(windows))]
         tracing::error!("sidecar acta-mac no disponible: {e}");
     }
     AppCore::start(CoreDeps {
