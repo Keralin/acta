@@ -31,9 +31,12 @@ pub async fn run_supervised(
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| PortError::Unavailable(format!("spawn failed: {e}")))?;
+    let spawned = {
+        #[cfg(test)]
+        let _guard = crate::testutil::spawning();
+        cmd.spawn()
+    };
+    let mut child = spawned.map_err(|e| PortError::Unavailable(format!("spawn failed: {e}")))?;
 
     let stdin_pipe = child.stdin.take();
     let stdout_pipe = child.stdout.take();

@@ -190,7 +190,12 @@ impl LlamaSupervisor {
         if let Some(dir) = spec.binary.parent() {
             cmd.current_dir(dir);
         }
-        let child = cmd.spawn().map_err(|e| PortError::Unavailable(format!("no se pudo lanzar llama-server: {e}")))?;
+        let spawned = {
+            #[cfg(test)]
+            let _guard = crate::testutil::spawning();
+            cmd.spawn()
+        };
+        let child = spawned.map_err(|e| PortError::Unavailable(format!("no se pudo lanzar llama-server: {e}")))?;
         let mut running = Running { child, base_url: format!("http://127.0.0.1:{port}"), spec: spec.clone() };
         if let (Some(p), Some(pid)) = (&spec.pid_file, running.child.id()) {
             if let Some(dir) = p.parent() {
@@ -319,6 +324,7 @@ while (my $c = $srv->accept) {
     pub fn write_executable(path: &Path, body: &str) -> PathBuf {
         use std::io::Write;
         std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        let _guard = crate::testutil::writing_executable();
         let mut f = std::fs::File::create(path).expect("create");
         f.write_all(body.as_bytes()).expect("write");
         #[cfg(unix)]

@@ -78,6 +78,9 @@ describe("Overlay", () => {
   it("el temporizador avanza con el reloj", async () => {
     setup(snap(recording(), { elapsedMs: 0 }));
     await screen.findByText("00:00");
+    // El intervalo lo crea un efecto posterior al pintado: sin vaciarlo, a veces se
+    // adelanta el reloj antes de que exista.
+    await act(async () => {});
     act(() => vi.advanceTimersByTime(3000));
     expect(screen.getByText("00:03")).toBeInTheDocument();
   });
