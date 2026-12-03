@@ -25,8 +25,8 @@ use crate::ids::{MeetingId, ProviderId};
 use crate::permissions::{PermissionKind, PermissionStatus};
 use serde::{Deserialize, Serialize};
 
-/// Quién habla en un segmento en vivo: `"yo"` (micro), `"otros"` (sistema,
-/// aún sin diarizar) o un nombre si Teams dice quién habla.
+/// Quién habla en un segmento en vivo: `"yo"` (micro), `"otros"` (sistema
+/// aún sin diarizar), `"Hablante N"`, nombre de huella o el de Teams.
 pub const LIVE_SPEAKER_ME: &str = "yo";
 pub const LIVE_SPEAKER_OTHERS: &str = "otros";
 

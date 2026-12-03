@@ -130,6 +130,8 @@ impl AppCore {
             clipboard: deps.native.clipboard.clone(),
             live: deps.native.live.clone(),
             live_asr: Some(deps.native.transcriber.clone()),
+            live_diarizer: Some(deps.native.diarizer.clone()),
+            voiceprints: Some(deps.store.clone()),
             live_sessions: live_sessions.clone(),
             moments: Arc::new(KeywordMomentDetector::with_defaults(&settings.screen.keywords)),
             store: deps.store.clone(),
