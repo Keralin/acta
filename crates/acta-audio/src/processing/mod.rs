@@ -164,7 +164,7 @@ pub fn screen_shares(events: &[ScreenEvent], manifest: &SessionManifest) -> Vec<
     let mut out: Vec<ScreenShare> = Vec::new();
     for ev in events {
         match ev {
-            ScreenEvent::ShareStarted { presenter, at } => {
+            ScreenEvent::ShareStarted { presenter, at, .. } => {
                 if out.last().is_some_and(|s| s.end.is_none()) {
                     continue;
                 }

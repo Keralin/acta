@@ -194,7 +194,11 @@ async fn screen_frames_are_renamed_to_media_time_and_linked() {
     screen_ready(&rig, &h).await;
     assert_eq!(rig.screen.requests.lock().unwrap()[0].out_dir, rig.layout.captures_dir(id));
 
-    rig.screen.push(ScreenEvent::ShareStarted { presenter: Some("Ana".into()), at: T0.plus_ms(1_000) });
+    rig.screen.push(ScreenEvent::ShareStarted {
+        presenter: Some("Ana".into()),
+        at: T0.plus_ms(1_000),
+        source: acta_core::screen::ShareSource::Ax,
+    });
     let frame = rig.screen.write_frame(id, T0.plus_ms(1_500), CaptureReason::SlideChange);
     rig.screen.push(ScreenEvent::FrameSaved { frame: frame.clone() });
     let mut cand = rig.screen.write_frame(id, T0.plus_ms(1_600), CaptureReason::Candidate);
@@ -237,10 +241,17 @@ async fn automatic_captures_are_dropped_unless_someone_shares_and_the_frame_chan
     assert!(!idle.path.exists(), "la descartada se borra");
     assert_eq!(rig.store.captures.lock().unwrap().len(), 1);
 
-    rig.screen.push(ScreenEvent::ShareStarted { presenter: None, at: T0.plus_ms(3_000) });
-    let slide = rig.screen.write_frame(id, T0.plus_ms(20_000), CaptureReason::SlideChange);
+    rig.screen.push(ScreenEvent::ShareStarted {
+        presenter: None,
+        at: T0.plus_ms(3_000),
+        source: acta_core::screen::ShareSource::Ax,
+    });
+    // Distinta de la manual (misma reunión: la puerta recuerda todas las firmas).
+    let mut slide = rig.screen.write_frame(id, T0.plus_ms(20_000), CaptureReason::SlideChange);
+    slide.phash = "ffffffffffffffff".into();
     rig.screen.push(ScreenEvent::FrameSaved { frame: slide });
-    let same = rig.screen.write_frame(id, T0.plus_ms(40_000), CaptureReason::SlideChange);
+    let mut same = rig.screen.write_frame(id, T0.plus_ms(40_000), CaptureReason::SlideChange);
+    same.phash = "fffffffffffffffc".into(); // ≤6 bits de la anterior
     rig.screen.push(ScreenEvent::FrameSaved { frame: same.clone() });
     eventually(|| rig.store.captures.lock().unwrap().len() == 2).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -259,7 +270,11 @@ async fn slide_changes_closer_than_eight_seconds_are_dropped_through_the_actor()
     let mut rx = h.subscribe();
     let id = detect_and_accept(&rig, &h, &mut rx).await;
     screen_ready(&rig, &h).await;
-    rig.screen.push(ScreenEvent::ShareStarted { presenter: None, at: T0.plus_ms(500) });
+    rig.screen.push(ScreenEvent::ShareStarted {
+        presenter: None,
+        at: T0.plus_ms(500),
+        source: acta_core::screen::ShareSource::Ax,
+    });
 
     let frame = |at: u64, hash: &str| {
         let mut f = rig.screen.write_frame(id, T0.plus_ms(at as i64), CaptureReason::SlideChange);
@@ -322,7 +337,11 @@ async fn denied_screen_capture_is_retried_and_the_warning_clears_when_it_works()
     assert_eq!(*rig.screen.attempts.lock().unwrap(), 3);
     assert!(h.health().await.unwrap().iter().all(|w| !is_screen(w)), "ya no sale en la pastilla");
     // Y las capturas llegan.
-    rig.screen.push(ScreenEvent::ShareStarted { presenter: None, at: T0.plus_ms(22_000) });
+    rig.screen.push(ScreenEvent::ShareStarted {
+        presenter: None,
+        at: T0.plus_ms(22_000),
+        source: acta_core::screen::ShareSource::Ax,
+    });
     let frame = rig.screen.write_frame(id, T0.plus_ms(23_000), CaptureReason::SlideChange);
     rig.screen.push(ScreenEvent::FrameSaved { frame });
     wait_for(&mut rx, |e| matches!(e, SupervisorEvent::CaptureSaved(_))).await;
@@ -773,7 +792,11 @@ async fn a_slow_screen_start_delays_neither_the_recording_nor_the_watchdog() {
 
     gate.notify_one();
     screen_ready(&rig, &h).await;
-    rig.screen.push(ScreenEvent::ShareStarted { presenter: None, at: T0.plus_ms(5_000) });
+    rig.screen.push(ScreenEvent::ShareStarted {
+        presenter: None,
+        at: T0.plus_ms(5_000),
+        source: acta_core::screen::ShareSource::Ax,
+    });
     eventually_async_sharing(&h).await;
 }
 

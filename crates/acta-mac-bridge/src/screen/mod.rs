@@ -13,7 +13,9 @@ use crate::protocol::{
     ScreenStartArgs,
 };
 use crate::task::{Slot, spawn_stream};
-use acta_core::screen::{CaptureReason, CapturedFrame, ClipboardImporter, ScreenCaptureRequest, ScreenCapturer, ScreenEvent};
+use acta_core::screen::{
+    CaptureReason, CapturedFrame, ClipboardImporter, ScreenCaptureRequest, ScreenCapturer, ScreenEvent, ShareSource,
+};
 use std::path::PathBuf;
 use acta_core::time::UnixMs;
 use acta_core::{EventStream, PortResult};
@@ -102,9 +104,14 @@ impl ScreenCapturer for MacScreenCapturer {
                             sharing = s.sharing;
                             let at = UnixMs(env.ts);
                             if s.sharing {
+                                let source = match s.source.as_str() {
+                                    "frame" => ShareSource::Frame,
+                                    _ => ShareSource::Ax,
+                                };
                                 ScreenEvent::ShareStarted {
                                     presenter: s.presenter,
                                     at,
+                                    source,
                                 }
                             } else {
                                 ScreenEvent::ShareEnded { at }

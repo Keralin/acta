@@ -5,7 +5,7 @@
 
 use super::capture::{CaptureCore, SharedCore, lock, spawn_pump};
 use super::files::{append_jsonl, place_frame};
-use super::gate::CaptureGate;
+use super::gate::{CaptureGate, Sharing};
 use super::queue::{Queue, spawn_queue};
 use super::{Msg, Request, SupervisorConfig, SupervisorEvent, SupervisorPorts};
 use crate::processing::manifest_duration;
@@ -24,7 +24,9 @@ use acta_core::recording::{
     MicTarget, PromptKind, RandomIds, SessionEvent, SessionState, StopReason, SystemTarget, Track, TrackInfo,
     stalled_gave_up_message, stalled_retrying_message,
 };
-use acta_core::screen::{Capture, CaptureReason, CapturedFrame, ScreenCaptureRequest, ScreenCapturer, ScreenEvent};
+use acta_core::screen::{
+    Capture, CaptureReason, CapturedFrame, ScreenCaptureRequest, ScreenCapturer, ScreenEvent, ShareSource,
+};
 use acta_core::settings::Settings;
 use acta_core::time::{MediaMs, UnixMs};
 use acta_core::{PortError, PortResult};
@@ -161,6 +163,8 @@ struct Recording {
     clipboard_on: bool,
     live_on: bool,
     screen_sharing: bool,
+    /// Origen de la última `ShareStarted` (`ax` vs `frame`).
+    share_source: ShareSource,
     capture_count: u32,
     gate: CaptureGate,
     rearm: RearmState,
@@ -725,12 +729,20 @@ impl Actor {
 
     async fn on_screen(&mut self, event: ScreenEvent) {
         match &event {
-            ScreenEvent::ShareStarted { .. } | ScreenEvent::ShareEnded { .. } => {
+            ScreenEvent::ShareStarted { source, .. } => {
                 let Some(rec) = self.rec.as_mut() else { return };
-                rec.screen_sharing = matches!(event, ScreenEvent::ShareStarted { .. });
-                if rec.screen_sharing {
-                    rec.gate.reset();
+                rec.screen_sharing = true;
+                rec.share_source = *source;
+                // No se resetea la puerta: la memoria de firmas es de toda la reunión.
+                let path = self.ports.layout.live_screen_path(rec.meeting_id);
+                if let Err(e) = append_jsonl(&path, &event) {
+                    tracing::warn!("no se pudo guardar el estado de pantalla compartida: {e}");
                 }
+                self.emit_snapshot();
+            }
+            ScreenEvent::ShareEnded { .. } => {
+                let Some(rec) = self.rec.as_mut() else { return };
+                rec.screen_sharing = false;
                 let path = self.ports.layout.live_screen_path(rec.meeting_id);
                 if let Err(e) = append_jsonl(&path, &event) {
                     tracing::warn!("no se pudo guardar el estado de pantalla compartida: {e}");
@@ -758,7 +770,14 @@ impl Actor {
     /// Renombra la captura a tiempo media, la guarda y la anuncia.
     async fn save_frame(&mut self, frame: CapturedFrame) -> Option<Capture> {
         let rec = self.rec.as_mut()?;
-        if !rec.gate.admit(frame.reason, frame.at, &frame.phash, frame.thumb.as_deref(), rec.screen_sharing) {
+        let sharing = if !rec.screen_sharing {
+            Sharing::No
+        } else if rec.share_source == ShareSource::Ax {
+            Sharing::Confirmed
+        } else {
+            Sharing::Unconfirmed
+        };
+        if !rec.gate.admit(frame.reason, frame.at, &frame.phash, frame.thumb.as_deref(), sharing) {
             let _ = std::fs::remove_file(&frame.path);
             return None;
         }
@@ -957,6 +976,7 @@ impl Actor {
             clipboard_on: false,
             live_on: false,
             screen_sharing: false,
+            share_source: ShareSource::Ax,
             capture_count: 0,
             gate: CaptureGate::new(self.settings.screen.phash_threshold),
             rearm: RearmState::default(),
