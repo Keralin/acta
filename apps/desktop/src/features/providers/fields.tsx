@@ -55,6 +55,9 @@ export function ApiKeyField({ label, ref_, onSave, onDelete }: { label: string; 
   );
 }
 
+/** Valor interno del desplegable para escribir un id que no está en la lista. */
+export const MODEL_OTHER = "__other__";
+
 interface ModelFieldProps {
   /** Nombre del proveedor, para las etiquetas accesibles. */
   label: string;
@@ -70,13 +73,16 @@ interface ModelFieldProps {
   placeholder?: string;
   /** Si está, la primera opción es «vacío» con este texto (el modelo por defecto del proveedor) y la lista no cambia la elección. */
   defaultLabel?: string;
+  /** Opción «Otro…» que abre un campo de texto (ids que no salen en la lista). */
+  allowOther?: boolean;
 }
 
 /** Modelo de un servidor: un desplegable con lo que ofrece, o un campo de texto si no se puede preguntar. */
-export function ModelField({ label, value, onChange, load, reloadKey = 0, prefer = [], hint, placeholder, defaultLabel }: ModelFieldProps) {
+export function ModelField({ label, value, onChange, load, reloadKey = 0, prefer = [], hint, placeholder, defaultLabel, allowOther = false }: ModelFieldProps) {
   const [models, setModels] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [otherOpen, setOtherOpen] = useState(false);
   // La lista llega más tarde: se usa siempre lo último que nos pasaron.
   const latest = useRef({ value, onChange, load, prefer });
   latest.current = { value, onChange, load, prefer };
@@ -107,18 +113,36 @@ export function ModelField({ label, value, onChange, load, reloadKey = 0, prefer
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadKey]);
 
+  const showOther = allowOther && !!models && otherOpen;
+  const selectValue = showOther ? MODEL_OTHER : value;
+  // Valor guardado fuera de la lista: se conserva como opción (salvo al escribir con «Otro…»).
+  const options = models && defaultLabel !== undefined && value && !models.includes(value) && !otherOpen ? [value, ...models] : (models ?? []);
+
   return (
     <Field label="Modelo" hint={hint}>
       <div className="field-line model-field">
         {models ? (
-          <Select label={`Modelo de ${label}`} value={value} onChange={(e) => onChange(e.target.value)}>
+          <Select
+            label={`Modelo de ${label}`}
+            value={selectValue}
+            onChange={(e) => {
+              const next = e.target.value;
+              if (next === MODEL_OTHER) {
+                setOtherOpen(true);
+                onChange("");
+                return;
+              }
+              setOtherOpen(false);
+              onChange(next);
+            }}
+          >
             {defaultLabel !== undefined ? <option value="">{defaultLabel}</option> : null}
-            {/* Un modelo guardado que ya no sale en la lista se conserva. */}
-            {(defaultLabel !== undefined && value && !models.includes(value) ? [value, ...models] : models).map((m) => (
+            {options.map((m) => (
               <option key={m} value={m}>
                 {m}
               </option>
             ))}
+            {allowOther ? <option value={MODEL_OTHER}>Otro…</option> : null}
           </Select>
         ) : (
           <input aria-label={`Modelo de ${label}`} placeholder={placeholder ?? "Nombre del modelo"} spellCheck={false} value={value} onChange={(e) => onChange(e.target.value)} />
@@ -127,6 +151,11 @@ export function ModelField({ label, value, onChange, load, reloadKey = 0, prefer
           {busy ? "Buscando…" : models ? "Actualizar" : "Ver modelos"}
         </Button>
       </div>
+      {showOther ? (
+        <div className="field-line">
+          <input aria-label={`Modelo personalizado de ${label}`} placeholder={placeholder ?? "Id completo del modelo"} spellCheck={false} value={value} onChange={(e) => onChange(e.target.value)} />
+        </div>
+      ) : null}
       {error ? (
         <span role="alert" className="error">
           {error}

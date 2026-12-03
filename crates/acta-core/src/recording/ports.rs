@@ -1,5 +1,6 @@
 use super::model::*;
-use crate::{EventStream, PortResult};
+use crate::time::UnixMs;
+use crate::{EventStream, PortError, PortResult};
 use async_trait::async_trait;
 
 /// Fuente de audio de las dos pistas. macOS: `acta-mac-bridge` (Core Audio
@@ -22,4 +23,12 @@ pub trait AudioSource: Send + Sync {
     async fn stop(&self) -> PortResult<()>;
     /// Cambia los PIDs del process tap sin cortar la grabación.
     async fn retarget(&self, system: SystemTarget) -> PortResult<()>;
+    /// Rearma la captura SIN cerrar la sesión: para y vuelve a arrancar el
+    /// proceso nativo con los mismos argumentos (y la pausa, si estaba en
+    /// pausa). El stream de eventos sigue siendo el mismo; devuelve el nuevo
+    /// origen de `pts_us` (el mismo dato que `AudioEvent::Restarted`). Las
+    /// esperas llevan tope: no puede colgar a quien llama.
+    async fn rearm(&self) -> PortResult<UnixMs> {
+        Err(PortError::NotImplemented("rearm".into()))
+    }
 }

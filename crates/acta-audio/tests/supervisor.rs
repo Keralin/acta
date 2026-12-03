@@ -191,6 +191,7 @@ async fn screen_frames_are_renamed_to_media_time_and_linked() {
     let h = start(&rig, settings).await;
     let mut rx = h.subscribe();
     let id = detect_and_accept(&rig, &h, &mut rx).await;
+    screen_ready(&rig, &h).await;
     assert_eq!(rig.screen.requests.lock().unwrap()[0].out_dir, rig.layout.captures_dir(id));
 
     rig.screen.push(ScreenEvent::ShareStarted { presenter: Some("Ana".into()), at: T0.plus_ms(1_000) });
@@ -226,6 +227,7 @@ async fn automatic_captures_are_dropped_unless_someone_shares_and_the_frame_chan
     let h = start(&rig, settings).await;
     let mut rx = h.subscribe();
     let id = detect_and_accept(&rig, &h, &mut rx).await;
+    screen_ready(&rig, &h).await;
 
     let idle = rig.screen.write_frame(id, T0.plus_ms(1_000), CaptureReason::SlideChange);
     rig.screen.push(ScreenEvent::FrameSaved { frame: idle.clone() });
@@ -256,6 +258,7 @@ async fn slide_changes_closer_than_eight_seconds_are_dropped_through_the_actor()
     let h = start(&rig, settings).await;
     let mut rx = h.subscribe();
     let id = detect_and_accept(&rig, &h, &mut rx).await;
+    screen_ready(&rig, &h).await;
     rig.screen.push(ScreenEvent::ShareStarted { presenter: None, at: T0.plus_ms(500) });
 
     let frame = |at: u64, hash: &str| {
@@ -285,6 +288,7 @@ async fn manual_recording_without_an_app_captures_the_main_display() {
     settings.screen.enabled = true;
     let h = start(&rig, settings).await;
     let id = recording_id(&h.send(SessionEvent::StartRequested { app: None, at: T0 }).await.unwrap().state);
+    screen_ready(&rig, &h).await;
     let req = rig.screen.requests.lock().unwrap()[0].clone();
     assert_eq!(req.app, None);
     assert_eq!(req.out_dir, rig.layout.captures_dir(id));
@@ -365,6 +369,7 @@ async fn keyword_in_live_preview_takes_a_snapshot() {
     let h = start(&rig, settings).await;
     let mut rx = h.subscribe();
     detect_and_accept(&rig, &h, &mut rx).await;
+    screen_ready(&rig, &h).await;
     rig.live.push(LivePartial { track: Track::System, text: "esto es importante".into(), at: T0.plus_ms(900), is_final: true });
     let ev = wait_for(&mut rx, |e| matches!(e, SupervisorEvent::CaptureSaved(_))).await;
     let SupervisorEvent::CaptureSaved(c) = ev else { unreachable!() };
@@ -430,7 +435,7 @@ async fn speaker_signals_are_logged_and_pid_changes_retarget_the_tap() {
     let h = start(&rig, Settings::default()).await;
     let mut rx = h.subscribe();
     let id = detect_and_accept(&rig, &h, &mut rx).await;
-    rig.speakers.push(SpeakerSignal::Roster { participants: vec![Participant { name: "Ana".into(), is_self: false }], at: T0 });
+    rig.speakers.push(SpeakerSignal::Roster { participants: vec![Participant { name: "Ana".into(), is_self: false, muted: None }], at: T0 });
     rig.speakers.push(SpeakerSignal::Active { names: vec!["Ana".into()], at: T0.plus_ms(100) });
     let path = rig.layout.live_speakers_path(id);
     eventually(|| std::fs::read_to_string(&path).map(|s| s.lines().count() == 2).unwrap_or(false)).await;
@@ -460,4 +465,273 @@ async fn shutdown_stops_the_recording_cleanly() {
     h.shutdown().await.unwrap();
     assert_eq!(read_manifest(&rig.layout, id).unwrap().stop_reason, Some(StopReason::AppQuit));
     h.shutdown().await.unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Pista parada: rearme automático de la captura
+// ---------------------------------------------------------------------------
+
+fn stalled_system(w: &HealthWarning) -> bool {
+    w.issue == HealthIssue::TrackStalled { track: Track::System }
+}
+
+/// Avanza el reloj de pared de 2 en 2 s (menos que `stall_ms`) y mantiene vivo
+/// el micro: así solo se para la pista del sistema.
+async fn run_with_live_mic(rig: &Rig, seconds: u32, mic_seq: &mut u64) {
+    for _ in 0..seconds / 2 {
+        rig.clock.advance_ms(2_000);
+        rig.audio.frames(Track::Mic, *mic_seq, 20, 1_000);
+        *mic_seq += 20;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+}
+
+fn rearms(rig: &Rig) -> u32 {
+    *rig.audio.rearm_count.lock().unwrap()
+}
+
+/// Sigue avanzando (con el micro vivo) hasta que se cumpla `cond`, máx. `max_s`.
+async fn run_until(rig: &Rig, mic_seq: &mut u64, max_s: u32, cond: impl Fn() -> bool) {
+    for _ in 0..max_s / 2 {
+        if cond() {
+            return;
+        }
+        run_with_live_mic(rig, 2, mic_seq).await;
+    }
+    assert!(cond(), "no ocurrió en {max_s} s de reloj");
+}
+
+/// Empieza una grabación manual con 2 s de audio en las dos pistas y deja
+/// parada la del sistema. Devuelve el aviso `TrackStalled` y el siguiente seq del micro.
+async fn start_with_stalled_system(
+    rig: &Rig,
+    h: &SupervisorHandle,
+    rx: &mut tokio::sync::broadcast::Receiver<SupervisorEvent>,
+) -> (HealthWarning, u64) {
+    h.send(SessionEvent::StartRequested { app: None, at: T0 }).await.unwrap();
+    rig.audio.frames(Track::Mic, 0, 20, 1_000);
+    rig.audio.frames(Track::System, 0, 20, 1_000);
+    wait_elapsed(h, 2_000).await;
+    let mut mic_seq = 20;
+    run_with_live_mic(rig, 4, &mut mic_seq).await;
+    let ev = wait_for(rx, |e| matches!(e, SupervisorEvent::Health(w) if stalled_system(w) && !w.cleared)).await;
+    let SupervisorEvent::Health(w) = ev else { unreachable!() };
+    (w, mic_seq)
+}
+
+/// Real (3-dic-2026): «La pista del sistema no está entregando audio», las dos
+/// pistas a cero a los pocos segundos y solo se arreglaba parando y grabando
+/// otra vez. Ahora el supervisor rearma la captura él solo, sin cerrar la
+/// reunión, y el aviso se quita cuando vuelve el audio.
+#[tokio::test]
+async fn a_stalled_track_is_rearmed_once_then_recovers_and_the_warning_clears() {
+    let rig = Rig::new();
+    let h = start(&rig, Settings::default()).await;
+    let mut rx = h.subscribe();
+    let (warning, mut mic_seq) = start_with_stalled_system(&rig, &h, &mut rx).await;
+    assert_eq!(warning.message, "La pista del sistema no está entregando audio.");
+    let before = h.snapshot().await.unwrap().elapsed_ms;
+
+    // Antes de 5 s desde el aviso no se toca nada.
+    run_with_live_mic(&rig, 4, &mut mic_seq).await;
+    assert_eq!(rearms(&rig), 0);
+    run_until(&rig, &mut mic_seq, 10, || rearms(&rig) == 1).await;
+    wait_for(&mut rx, |e| {
+        matches!(e, SupervisorEvent::Health(w) if stalled_system(w) && !w.cleared && w.message == "La pista del sistema no entrega audio. Reintentando…")
+    })
+    .await;
+    assert_eq!(h.snapshot().await.unwrap().state.name(), "recording", "la reunión sigue abierta");
+
+    // El sidecar vuelve a dar audio (con el origen de pts reiniciado).
+    rig.audio.frames(Track::System, 0, 20, 500);
+    rig.audio.frames(Track::Mic, 0, 20, 500);
+    wait_for(&mut rx, |e| matches!(e, SupervisorEvent::Health(w) if stalled_system(w) && w.cleared)).await;
+    assert!(h.health().await.unwrap().iter().all(|w| !stalled_system(w)), "ya no sale en la pastilla");
+    assert_eq!(rearms(&rig), 1);
+    assert!(h.snapshot().await.unwrap().elapsed_ms >= before, "el tiempo no salta atrás");
+
+    // Si vuelve a pararse, el contador empezó de cero: espera 5 s, no 15.
+    let mut mic_seq = 20;
+    run_with_live_mic(&rig, 4, &mut mic_seq).await;
+    wait_for(&mut rx, |e| matches!(e, SupervisorEvent::Health(w) if stalled_system(w) && !w.cleared)).await;
+    run_until(&rig, &mut mic_seq, 10, || rearms(&rig) == 2).await;
+
+    // Y lo grabado antes del rearme se conserva.
+    let snap = h.send(SessionEvent::StopRequested { reason: StopReason::User, at: T0.plus_ms(60_000) }).await.unwrap();
+    assert_eq!(snap.state.name(), "processing");
+    let id = match rig.store.meetings.lock().unwrap().keys().next() {
+        Some(id) => *id,
+        None => panic!("sin reunión"),
+    };
+    let manifest = read_manifest(&rig.layout, id).unwrap();
+    assert_eq!(manifest.status, ManifestStatus::Stopped);
+    let mic = manifest.tracks.iter().find(|t| t.track == Track::Mic).unwrap();
+    let samples: u64 = mic.segments.iter().map(|s| s.samples).sum();
+    assert!(samples >= before * 16, "se conserva lo anterior: {samples} < {}", before * 16);
+}
+
+#[tokio::test]
+async fn it_gives_up_after_three_attempts_with_growing_waits_and_keeps_the_warning() {
+    let rig = Rig::new();
+    let h = start(&rig, Settings::default()).await;
+    let mut rx = h.subscribe();
+    let (_, mut mic_seq) = start_with_stalled_system(&rig, &h, &mut rx).await;
+
+    run_until(&rig, &mut mic_seq, 10, || rearms(&rig) == 1).await;
+    run_with_live_mic(&rig, 8, &mut mic_seq).await;
+    assert_eq!(rearms(&rig), 1, "la segunda espera es de 15 s");
+    run_until(&rig, &mut mic_seq, 20, || rearms(&rig) == 2).await;
+    run_with_live_mic(&rig, 20, &mut mic_seq).await;
+    assert_eq!(rearms(&rig), 2, "la tercera espera es de 30 s");
+    run_until(&rig, &mut mic_seq, 30, || rearms(&rig) == 3).await;
+    // Ya no hay cuarto intento, por mucho que pase.
+    run_with_live_mic(&rig, 120, &mut mic_seq).await;
+    assert_eq!(rearms(&rig), 3);
+    let warnings = h.health().await.unwrap();
+    let w = warnings.iter().find(|w| stalled_system(w)).expect("el aviso se queda");
+    assert!(w.message.contains("no se ha podido recuperar"), "{}", w.message);
+    assert_eq!(h.snapshot().await.unwrap().state.name(), "recording", "no se cierra la reunión");
+}
+
+#[tokio::test]
+async fn a_rearm_that_fails_is_retried_on_the_next_wait() {
+    let rig = Rig::new();
+    let h = start(&rig, Settings::default()).await;
+    let mut rx = h.subscribe();
+    *rig.audio.rearm_fail.lock().unwrap() = Some(acta_core::PortError::Unavailable("sidecar".into()));
+    let (_, mut mic_seq) = start_with_stalled_system(&rig, &h, &mut rx).await;
+    run_until(&rig, &mut mic_seq, 10, || rearms(&rig) == 1).await;
+    let fail_again = || *rig.audio.rearm_fail.lock().unwrap() = Some(acta_core::PortError::Unavailable("sidecar".into()));
+    fail_again();
+    run_until(&rig, &mut mic_seq, 20, || rearms(&rig) == 2).await;
+    // Un rearme fallido puede haber parado también la pista buena: no se rinde a los 3.
+    fail_again();
+    run_until(&rig, &mut mic_seq, 40, || rearms(&rig) == 3).await;
+    fail_again();
+    run_until(&rig, &mut mic_seq, 40, || rearms(&rig) == 4).await;
+}
+
+#[tokio::test]
+async fn a_rearm_refused_for_missing_permission_is_not_repeated() {
+    let rig = Rig::new();
+    let h = start(&rig, Settings::default()).await;
+    let mut rx = h.subscribe();
+    *rig.audio.rearm_fail.lock().unwrap() = Some(acta_core::PortError::PermissionDenied("system audio".into()));
+    let (_, mut mic_seq) = start_with_stalled_system(&rig, &h, &mut rx).await;
+    run_until(&rig, &mut mic_seq, 10, || rearms(&rig) == 1).await;
+    run_with_live_mic(&rig, 120, &mut mic_seq).await;
+    assert_eq!(rearms(&rig), 1);
+}
+
+#[tokio::test]
+async fn nothing_is_rearmed_while_paused() {
+    let rig = Rig::new();
+    let h = start(&rig, Settings::default()).await;
+    let mut rx = h.subscribe();
+    let (_, _mic_seq) = start_with_stalled_system(&rig, &h, &mut rx).await;
+    // Se pausa justo cuando sale el aviso, antes de que toque el primer rearme.
+    h.send(SessionEvent::PauseRequested { at: T0.plus_ms(6_000) }).await.unwrap();
+    for _ in 0..60 {
+        rig.clock.advance_ms(2_000);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    assert_eq!(rearms(&rig), 0);
+    assert_eq!(h.snapshot().await.unwrap().state.name(), "paused");
+}
+
+/// El silencio de verdad llega como frames con ceros: no es una pista parada.
+#[tokio::test]
+async fn real_silence_frames_of_zeros_never_trigger_a_rearm() {
+    let rig = Rig::new();
+    let h = start(&rig, Settings::default()).await;
+    let mut rx = h.subscribe();
+    h.send(SessionEvent::StartRequested { app: None, at: T0 }).await.unwrap();
+    let (mut mic_seq, mut sys_seq) = (0u64, 0u64);
+    for _ in 0..8 {
+        rig.clock.advance_ms(2_000);
+        rig.audio.frames(Track::Mic, mic_seq, 20, 1_000);
+        rig.audio.frames(Track::System, sys_seq, 20, 0);
+        mic_seq += 20;
+        sys_seq += 20;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    wait_for(&mut rx, |e| {
+        matches!(e, SupervisorEvent::Health(w) if w.issue == HealthIssue::TrackAllZeros { track: Track::System } && !w.cleared)
+    })
+    .await;
+    for _ in 0..30 {
+        rig.clock.advance_ms(2_000);
+        rig.audio.frames(Track::Mic, mic_seq, 20, 1_000);
+        rig.audio.frames(Track::System, sys_seq, 20, 0);
+        mic_seq += 20;
+        sys_seq += 20;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    assert_eq!(rearms(&rig), 0);
+    assert!(h.health().await.unwrap().iter().all(|w| !matches!(w.issue, HealthIssue::TrackStalled { .. })));
+}
+
+// ---------------------------------------------------------------------------
+// El arranque de la captura de pantalla no frena nada
+// ---------------------------------------------------------------------------
+
+/// Real: `screen.start` (y su reintento cada 10 s) se esperaba dentro del
+/// actor: mientras tardaba no corría el watchdog ni se atendía nada. Ahora va
+/// en una tarea.
+#[tokio::test]
+async fn a_slow_screen_start_delays_neither_the_recording_nor_the_watchdog() {
+    let rig = Rig::new();
+    let gate = Arc::new(Notify::new());
+    *rig.screen.gate.lock().unwrap() = Some(gate.clone());
+    let mut settings = Settings::default();
+    settings.screen.enabled = true;
+    let h = start(&rig, settings).await;
+    let mut rx = h.subscribe();
+
+    let snap = tokio::time::timeout(Duration::from_secs(2), h.send(SessionEvent::StartRequested { app: None, at: T0 }))
+        .await
+        .expect("empezar a grabar no espera a la pantalla")
+        .unwrap();
+    assert_eq!(snap.state.name(), "recording");
+    assert_eq!(rig.audio.calls(), vec!["start"], "el audio ya arrancó");
+    rig.audio.frames(Track::Mic, 0, 20, 1_000);
+    wait_elapsed(&h, 2_000).await;
+
+    // El watchdog sigue corriendo con la pantalla aún arrancando: la pista del
+    // sistema nunca entregó y sale el aviso.
+    rig.clock.advance_ms(4_000);
+    wait_for(&mut rx, |e| matches!(e, SupervisorEvent::Health(w) if stalled_system(w) && !w.cleared)).await;
+    assert!(rig.screen.requests.lock().unwrap().is_empty(), "la pantalla sigue sin arrancar");
+
+    gate.notify_one();
+    screen_ready(&rig, &h).await;
+    rig.screen.push(ScreenEvent::ShareStarted { presenter: None, at: T0.plus_ms(5_000) });
+    eventually_async_sharing(&h).await;
+}
+
+async fn eventually_async_sharing(h: &SupervisorHandle) {
+    for _ in 0..250 {
+        if h.snapshot().await.unwrap().screen_sharing {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("la pantalla compartida no llegó");
+}
+
+/// Si la grabación acaba mientras la pantalla aún arrancaba, el arranque tardío
+/// no se queda colgado: se para.
+#[tokio::test]
+async fn a_screen_start_that_finishes_after_the_recording_ended_is_stopped() {
+    let rig = Rig::new();
+    let gate = Arc::new(Notify::new());
+    *rig.screen.gate.lock().unwrap() = Some(gate.clone());
+    let mut settings = Settings::default();
+    settings.screen.enabled = true;
+    let h = start(&rig, settings).await;
+    h.send(SessionEvent::StartRequested { app: None, at: T0 }).await.unwrap();
+    h.send(SessionEvent::StopRequested { reason: StopReason::User, at: T0.plus_ms(100) }).await.unwrap();
+    gate.notify_one();
+    screen_ready(&rig, &h).await;
+    eventually(|| rig.screen.tx.lock().unwrap().is_none()).await;
 }

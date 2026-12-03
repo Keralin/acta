@@ -4,6 +4,8 @@
 //! - Si el sidecar muere y el cliente lo relanza, se repite `capture.start`
 //!   (con los PIDs vigentes) y, si estaba en pausa, `capture.pause`; después se
 //!   emite `AudioEvent::Restarted` con el nuevo origen de `pts_us`.
+//! - `rearm()`: el mismo `recapture` pero con el sidecar vivo (para y arranca
+//!   otra vez); lo pide el supervisor cuando una pista lleva parada unos segundos.
 //! - Si el cliente se rinde: `TrackState{Failed}` en ambas pistas y fin.
 
 use crate::client::{SidecarClient, SidecarMessage};
@@ -23,6 +25,8 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{mpsc, oneshot};
 
 const START_TIMEOUT: Duration = Duration::from_secs(20);
+/// Tope de la parada previa al rearmar (si el sidecar no contesta, se sigue).
+const REARM_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Default)]
 struct State {
@@ -30,6 +34,10 @@ struct State {
     paused: bool,
     /// Pide a la tarea que drene lo ya publicado y termine.
     drain: Option<oneshot::Sender<()>>,
+    /// Pide a la tarea que rearme la captura (`AudioSource::rearm`). Lo hace
+    /// la propia tarea del stream para que `Restarted` quede en el stream
+    /// ANTES de los frames de la captura nueva (sus `pts_us` empiezan en 0).
+    rearm: Option<mpsc::Sender<oneshot::Sender<PortResult<UnixMs>>>>,
 }
 
 pub struct MacAudioSource {
@@ -157,6 +165,24 @@ async fn recapture(client: &SidecarClient, state: &Mutex<State>) -> PortResult<O
     Ok(Some(UnixMs(res.started_at_unix_ms)))
 }
 
+/// Rearma con el sidecar vivo: para lo que quedara a medias y repite el
+/// arranque (y la pausa). Si la parada falla o tarda se sigue igual.
+async fn rearm_capture(client: &SidecarClient, state: &Mutex<State>) -> PortResult<UnixMs> {
+    if let Err(e) = client.call(Command::CaptureStop, Some(REARM_STOP_TIMEOUT)).await {
+        tracing::debug!("rearm: capture.stop previo: {e}");
+    }
+    let restarted = recapture(client, state).await;
+    if lock(state).args.is_none() {
+        // Se paró la grabación mientras se rearmaba: el micro no puede quedarse abierto.
+        let _ = client.call(Command::CaptureStop, Some(REARM_STOP_TIMEOUT)).await;
+        return Err(PortError::Unavailable("la grabación se paró mientras se rearmaba".into()));
+    }
+    match restarted? {
+        Some(restarted_at) => Ok(restarted_at),
+        None => Err(PortError::Unavailable("no hay una captura en curso que rearmar".into())),
+    }
+}
+
 #[async_trait]
 impl AudioSource for MacAudioSource {
     async fn start(&self, request: CaptureRequest) -> PortResult<(CaptureStarted, EventStream<AudioEvent>)> {
@@ -182,10 +208,12 @@ impl AudioSource for MacAudioSource {
             .call_typed(Command::CaptureStart(args.clone()), Some(START_TIMEOUT))
             .await?;
         let (drain_tx, mut drain_rx) = oneshot::channel();
+        let (rearm_tx, mut rearm_rx) = mpsc::channel::<oneshot::Sender<PortResult<UnixMs>>>(1);
         *self.lock() = State {
             args: Some(args),
             paused: false,
             drain: Some(drain_tx),
+            rearm: Some(rearm_tx),
         };
         let client = self.client.clone();
         let state = self.state.clone();
@@ -203,6 +231,21 @@ impl AudioSource for MacAudioSource {
                                 }
                         }
                         return;
+                    }
+                    Some(reply) = rearm_rx.recv() => {
+                        match rearm_capture(&client, &state).await {
+                            Ok(restarted_at) => {
+                                let sent = tx.send(AudioEvent::Restarted { restarted_at }).await.is_ok();
+                                let _ = reply.send(Ok(restarted_at));
+                                if !sent {
+                                    return;
+                                }
+                            }
+                            Err(e) => {
+                                let _ = reply.send(Err(e));
+                            }
+                        }
+                        continue;
                     }
                     msg = rx.recv() => msg,
                 };
@@ -276,6 +319,15 @@ impl AudioSource for MacAudioSource {
             Ok(_) | Err(PortError::Unavailable(_)) => Ok(()),
             Err(e) => Err(e),
         }
+    }
+
+    async fn rearm(&self) -> PortResult<UnixMs> {
+        let sender = self.lock().rearm.clone();
+        let gone = || PortError::Unavailable("no hay una captura en curso que rearmar".into());
+        let sender = sender.ok_or_else(gone)?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        sender.send(reply_tx).await.map_err(|_| gone())?;
+        reply_rx.await.map_err(|_| gone())?
     }
 
     async fn retarget(&self, system: SystemTarget) -> PortResult<()> {

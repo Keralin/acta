@@ -122,7 +122,7 @@ impl LlmProvider for CursorCliProvider {
         let out = run_supervised(cmd, Some(prompt.into_bytes()), self.timeout).await?;
         if !out.status.success() {
             let code = out.status.code().map_or("señal".to_string(), |c| c.to_string());
-            let detail = if out.stderr.is_empty() { tail(&out.stdout) } else { tail(&out.stderr) };
+            let detail = cli_failure_detail(&out.stdout, &out.stderr);
             return Err(PortError::Unavailable(format!("cursor-agent terminó con error (código {code}): {detail}")));
         }
         let mut r = parse_output(&out.stdout)?;

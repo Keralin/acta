@@ -105,7 +105,15 @@ impl LlmProvider for CodexCliProvider {
         let out = run_supervised(cmd, Some(prompt.into_bytes()), self.timeout).await?;
         if !out.status.success() {
             let code = out.status.code().map_or("señal".to_string(), |c| c.to_string());
-            let detail = if out.stderr.is_empty() { tail(&out.stdout) } else { error_detail(&out.stderr) };
+            // JSON útil en stdout (misma forma que claude/cursor); si no, el
+            // `ERROR:` de stderr (sin el ruido de hooks); si no, el detalle común.
+            let detail = if let Some(msg) = useful_cli_json_error(&out.stdout) {
+                head(&msg, 600)
+            } else if !out.stderr.is_empty() {
+                error_detail(&out.stderr)
+            } else {
+                cli_failure_detail(&out.stdout, &out.stderr)
+            };
             return Err(PortError::Unavailable(format!("codex terminó con error (código {code}): {detail}")));
         }
         let text = match tokio::fs::read_to_string(&out_file).await {
@@ -163,6 +171,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(not(unix), ignore = "el binario falso es un script #!/bin/sh")]
     async fn reads_last_message_file_and_pipes_system_plus_prompt() {
         let dir = tempfile::tempdir().expect("dir");
         let bin = fake_script(
@@ -192,6 +201,7 @@ echo "ruido de progreso en stdout"
     }
 
     #[tokio::test]
+    #[cfg_attr(not(unix), ignore = "el binario falso es un script #!/bin/sh")]
     async fn output_schema_file_never_carries_meta_schema() {
         let dir = tempfile::tempdir().expect("dir");
         let bin = fake_script(
@@ -225,6 +235,7 @@ printf '{"a": 1}' > "$OUTFILE"
     }
 
     #[tokio::test]
+    #[cfg_attr(not(unix), ignore = "el binario falso es un script #!/bin/sh")]
     async fn falls_back_to_stdout_when_no_output_file() {
         let dir = tempfile::tempdir().expect("dir");
         let bin = fake_script(dir.path(), "codex", "cat > /dev/null\necho 'hola desde stdout'\n");
@@ -235,6 +246,7 @@ printf '{"a": 1}' > "$OUTFILE"
     }
 
     #[tokio::test]
+    #[cfg_attr(not(unix), ignore = "el binario falso es un script #!/bin/sh")]
     async fn failure_and_missing_binary_are_clear() {
         let dir = tempfile::tempdir().expect("dir");
         let bin = fake_script(dir.path(), "codex", "echo 'not logged in' >&2\nexit 1\n");

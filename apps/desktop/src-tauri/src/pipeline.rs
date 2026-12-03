@@ -1,7 +1,7 @@
 //! Pipeline que se monta en cada ejecución con los Ajustes del momento (el
 //! usuario puede cambiar de proveedor LLM entre reuniones).
 
-use crate::llm::{build_provider, model_of};
+use crate::llm::{BuildOpts, build_provider_with, model_of};
 use acta_audio::processing::DefaultPipeline;
 use acta_core::ids::MeetingId;
 use acta_core::layout::DataLayout;
@@ -20,6 +20,7 @@ use acta_core::transcription::{SpeakerNamer, TranscriptCleaner};
 use acta_llm::minutes::LlmMinutesGenerator;
 use acta_llm::cleanup::LlmTranscriptCleaner;
 use acta_llm::naming::speakers::LlmSpeakerNamer;
+use acta_llm::providers::{FallbackSticky, FallbackWritten};
 use async_trait::async_trait;
 use std::sync::{Arc, RwLock};
 
@@ -50,28 +51,39 @@ pub fn with_override(mut settings: Settings, o: &LlmOverride) -> Settings {
     settings
 }
 
-/// El acta que falla dice QUIÉN falló (texto y campos de la reunión).
+/// El acta que falla dice QUIÉN falló (texto y campos de la reunión). En éxito
+/// anota el proveedor/modelo que de verdad la escribió (si hubo respaldo).
 struct Named {
     inner: Arc<dyn MinutesGenerator>,
     provider: String,
     model: Option<String>,
     failed: FailedLlm,
+    written: FallbackWritten,
 }
 
 #[async_trait]
 impl MinutesGenerator for Named {
     async fn generate(&self, input: MinutesInput) -> PortResult<MinutesOutput> {
-        self.inner.generate(input).await.map_err(|e| {
-            *self.failed.lock().unwrap_or_else(|p| p.into_inner()) = Some((self.provider.clone(), self.model.clone()));
-            let who = format!("proveedor: {}, modelo: {}", self.provider, self.model.as_deref().unwrap_or("el de por defecto"));
-            match e {
-                PortError::InvalidResponse(m) => PortError::InvalidResponse(format!("{m} ({who})")),
-                PortError::Unavailable(m) => PortError::Unavailable(format!("{m} ({who})")),
-                PortError::Timeout(m) => PortError::Timeout(format!("{m} ({who})")),
-                PortError::Internal(m) => PortError::Internal(format!("{m} ({who})")),
-                other => PortError::Internal(format!("{other} ({who})")),
+        match self.inner.generate(input).await {
+            Ok(mut out) => {
+                if let Some((id, model)) = self.written.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    out.minutes.provider = id;
+                    out.minutes.model = model;
+                }
+                Ok(out)
             }
-        })
+            Err(e) => {
+                *self.failed.lock().unwrap_or_else(|p| p.into_inner()) = Some((self.provider.clone(), self.model.clone()));
+                let who = format!("proveedor: {}, modelo: {}", self.provider, self.model.as_deref().unwrap_or("el de por defecto"));
+                Err(match e {
+                    PortError::InvalidResponse(m) => PortError::InvalidResponse(format!("{m} ({who})")),
+                    PortError::Unavailable(m) => PortError::Unavailable(format!("{m} ({who})")),
+                    PortError::Timeout(m) => PortError::Timeout(format!("{m} ({who})")),
+                    PortError::Internal(m) => PortError::Internal(format!("{m} ({who})")),
+                    other => PortError::Internal(format!("{other} ({who})")),
+                })
+            }
+        }
     }
 }
 
@@ -104,14 +116,19 @@ pub struct DynamicPipeline {
     pub errors: Option<Arc<acta_store::SqliteStore>>,
 }
 
+struct LlmCtx {
+    opts: BuildOpts,
+}
+
 impl DynamicPipeline {
-    fn minutes(&self, settings: &Settings, failed: &FailedLlm) -> Arc<dyn MinutesGenerator> {
-        match build_provider(settings, self.factory.as_ref(), settings.llm.minutes_provider.as_ref()) {
+    fn minutes(&self, settings: &Settings, failed: &FailedLlm, ctx: &LlmCtx) -> Arc<dyn MinutesGenerator> {
+        match build_provider_with(settings, self.factory.clone(), settings.llm.minutes_provider.as_ref(), ctx.opts.clone()) {
             Ok((cfg, provider)) => Arc::new(Named {
                 inner: Arc::new(LlmMinutesGenerator::new(provider, self.clock.clone()).with_model(model_of(&cfg))),
                 provider: cfg.id.0.clone(),
                 model: model_of(&cfg),
                 failed: failed.clone(),
+                written: ctx.opts.written.clone().unwrap_or_default(),
             }),
             Err(e) => Arc::new(NoMinutes(e.to_string())),
         }
@@ -119,16 +136,18 @@ impl DynamicPipeline {
 
     /// Mismo proveedor que el acta. Sin proveedor, los "Speaker N" se quedan
     /// así (el paso no falla).
-    fn speaker_namer(&self, settings: &Settings) -> Option<Arc<dyn SpeakerNamer>> {
-        let (_, provider) = build_provider(settings, self.factory.as_ref(), settings.llm.minutes_provider.as_ref()).ok()?;
+    fn speaker_namer(&self, settings: &Settings, ctx: &LlmCtx) -> Option<Arc<dyn SpeakerNamer>> {
+        let (_, provider) =
+            build_provider_with(settings, self.factory.clone(), settings.llm.minutes_provider.as_ref(), ctx.opts.clone()).ok()?;
         Some(Arc::new(LlmSpeakerNamer::new(provider)))
     }
 
     /// Mismo proveedor que el acta. Sin proveedor no hay limpieza (el texto se
     /// queda como lo dejó el ASR + glosario); con él, la casilla de Ajustes
     /// (`transcription.llmCleanup`, encendida de fábrica) decide.
-    fn cleaner(&self, settings: &Settings) -> Option<Arc<dyn TranscriptCleaner>> {
-        let (_, provider) = build_provider(settings, self.factory.as_ref(), settings.llm.minutes_provider.as_ref()).ok()?;
+    fn cleaner(&self, settings: &Settings, ctx: &LlmCtx) -> Option<Arc<dyn TranscriptCleaner>> {
+        let (_, provider) =
+            build_provider_with(settings, self.factory.clone(), settings.llm.minutes_provider.as_ref(), ctx.opts.clone()).ok()?;
         Some(Arc::new(LlmTranscriptCleaner::new(provider)))
     }
 }
@@ -141,12 +160,23 @@ impl ProcessingPipeline for DynamicPipeline {
         if let Some(o) = &one_off {
             settings = with_override(settings, o);
         }
+        // Con «Reintentar con…» no hay respaldo: el usuario pidió ese proveedor.
+        let allow_fallback = one_off.is_none();
+        let sticky = Arc::new(FallbackSticky::default());
+        let written: FallbackWritten = Arc::new(Mutex::new(None));
+        let ctx = LlmCtx {
+            opts: BuildOpts {
+                fallback: allow_fallback,
+                sticky: Some(sticky),
+                written: Some(written),
+            },
+        };
         let failed: FailedLlm = Arc::default();
         let pipeline = DefaultPipeline {
             layout: self.layout.clone(),
-            minutes: self.minutes(&settings, &failed),
-            speaker_namer: self.speaker_namer(&settings),
-            cleaner: self.cleaner(&settings),
+            minutes: self.minutes(&settings, &failed, &ctx),
+            speaker_namer: self.speaker_namer(&settings, &ctx),
+            cleaner: self.cleaner(&settings, &ctx),
             settings,
             store: self.store.clone(),
             voiceprints: self.voiceprints.clone(),

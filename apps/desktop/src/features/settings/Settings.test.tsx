@@ -157,6 +157,18 @@ describe("SettingsContainer", () => {
     expect(within(section).getByText(/Variables de entorno/)).toBeInTheDocument();
   });
 
+  it("permite apagar el respaldo entre proveedores", async () => {
+    const { controls } = setup();
+    await goTo("Proveedores de IA");
+    const toggle = await screen.findByRole("checkbox", { name: "Si falla, probar con otro proveedor" });
+    expect(toggle).toBeChecked();
+    expect(controls.state.settings.llm.fallback).toBe(true);
+    await userEvent.click(toggle);
+    await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+    await waitFor(() => expect(controls.state.settings.llm.fallback).toBe(false));
+    expect(screen.getByText(/Si eliges un modelo local, el texto nunca pasa a uno en la nube/)).toBeInTheDocument();
+  });
+
   it("avisa si falta localizar el CLI", async () => {
     const mock = createMockApi();
     const k = mock.controls.state.settings.llm.providers[0]!.kind;
@@ -482,11 +494,11 @@ describe("SettingsContainer", () => {
     const s = freshSettings();
     s.llm.providers = [{ id: "cursor-cli", label: "Cursor (CLI)", enabled: true, timeoutS: 600, kind: { type: "cursorCli", binaryPath: "/x/cursor-agent", model: null, extraEnv: {} } }];
     const { api, controls } = setup({ settings: s });
-    const list = vi.spyOn(api, "llmListCursorModels").mockResolvedValue(["auto", "gpt-5.2"]);
+    const list = vi.spyOn(api, "llmListCliModels").mockResolvedValue(["auto", "gpt-5.2"]);
     await goTo("Proveedores de IA");
     const select = await screen.findByRole("combobox", { name: "Modelo de Cursor (CLI)" });
-    expect(list).toHaveBeenCalledWith("/x/cursor-agent", {});
-    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["Por defecto", "auto", "gpt-5.2"]);
+    expect(list).toHaveBeenCalledWith("cursorCli", "/x/cursor-agent", {});
+    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual(["Por defecto", "auto", "gpt-5.2", "Otro…"]);
     expect(select).toHaveValue("");
     await userEvent.selectOptions(select, "gpt-5.2");
     await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
@@ -494,6 +506,41 @@ describe("SettingsContainer", () => {
     await userEvent.selectOptions(select, "");
     await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
     await waitFor(() => expect(controls.state.settings.llm.providers[0]!.kind).toMatchObject({ model: null }));
+  });
+
+  it("Claude y Codex: desplegable de modelos; «Otro…» abre el campo de texto", async () => {
+    const s = freshSettings();
+    s.llm.providers = [
+      { id: "claude-cli", label: "Claude Code (CLI)", enabled: true, timeoutS: 600, kind: { type: "claudeCli", binaryPath: "/x/claude", model: null, effort: null, extraEnv: {} } },
+      { id: "codex", label: "Codex", enabled: true, timeoutS: 600, kind: { type: "codexCli", binaryPath: "/x/codex", model: null, extraEnv: {} } },
+    ];
+    const { api, controls } = setup({ settings: s });
+    const list = vi.spyOn(api, "llmListCliModels").mockImplementation(async (kind) => (kind === "claudeCli" ? ["sonnet", "opus", "haiku", "fable"] : ["gpt-6.2-sol"]));
+    await goTo("Proveedores de IA");
+    const claude = await screen.findByRole("combobox", { name: "Modelo de Claude Code (CLI)" });
+    expect(list).toHaveBeenCalledWith("claudeCli", "/x/claude", {});
+    expect(within(claude).getAllByRole("option").map((o) => o.textContent)).toEqual(["Por defecto", "sonnet", "opus", "haiku", "fable", "Otro…"]);
+    await userEvent.selectOptions(claude, "Otro…");
+    const custom = await screen.findByLabelText("Modelo personalizado de Claude Code (CLI)");
+    await userEvent.type(custom, "claude-opus-4-thinking");
+    await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+    await waitFor(() => expect(controls.state.settings.llm.providers[0]!.kind).toMatchObject({ model: "claude-opus-4-thinking" }));
+    const codex = await screen.findByRole("combobox", { name: "Modelo de Codex" });
+    expect(list).toHaveBeenCalledWith("codexCli", "/x/codex", {});
+    expect(within(codex).getByRole("option", { name: "gpt-6.2-sol" })).toBeInTheDocument();
+  });
+
+  it("si listar modelos del CLI falla, se puede escribir el id a mano", async () => {
+    const s = freshSettings();
+    s.llm.providers = [{ id: "codex", label: "Codex", enabled: true, timeoutS: 600, kind: { type: "codexCli", binaryPath: "/x/codex", model: null, extraEnv: {} } }];
+    const { api, controls } = setup({ settings: s });
+    vi.spyOn(api, "llmListCliModels").mockRejectedValue({ code: "unavailable", message: "CLI viejo" });
+    await goTo("Proveedores de IA");
+    const input = await screen.findByLabelText("Modelo de Codex");
+    expect(input.tagName).toBe("INPUT");
+    await userEvent.type(input, "gpt-5");
+    await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+    await waitFor(() => expect(controls.state.settings.llm.providers[0]!.kind).toMatchObject({ model: "gpt-5" }));
   });
 
   it("edita el esfuerzo y las variables de entorno de Claude", async () => {
@@ -548,7 +595,11 @@ describe("SettingsContainer", () => {
     const dl = vi.spyOn(api, "modelsDownload");
     const section = await screen.findByRole("region", { name: "Modelos" });
     const diar = await within(section).findByRole("listitem", { name: "Separar hablantes" });
-    expect(within(await within(section).findByRole("listitem", { name: "Transcripción" })).getByText(/Descargado/)).toBeInTheDocument();
+    const asr = await within(section).findByRole("listitem", { name: "Transcripción" });
+    expect(within(asr).getByText(/Descargado/)).toBeInTheDocument();
+    expect(within(asr).getByText("Parakeet TDT 0.6B v3 · NVIDIA")).toBeInTheDocument();
+    expect(within(diar).getByText("pyannote community-1 · FluidAudio")).toBeInTheDocument();
+    expect(within(await within(section).findByRole("listitem", { name: "Detección de voz" })).getByText("Silero VAD")).toBeInTheDocument();
     await userEvent.click(within(diar).getByRole("button", { name: "Descargar Separar hablantes" }));
     expect(dl).toHaveBeenCalledWith("diarizer");
     await waitFor(() => expect(within(diar).getByText(/Descargado/)).toBeInTheDocument());

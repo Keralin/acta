@@ -2,18 +2,37 @@
 //! de mentira. Sin red real ni LLM real.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+/// Escribir un ejecutable y lanzar procesos no pueden coincidir: si otro hilo hace
+/// `fork` con el fichero abierto para escribir, su hijo hereda el descriptor hasta el
+/// `exec` y, al lanzar el script, Linux responde «Text file busy».
+static EXECUTABLES: RwLock<()> = RwLock::new(());
+
+/// Se tiene mientras se escribe un ejecutable de pega.
+pub fn writing_executable() -> RwLockWriteGuard<'static, ()> {
+    EXECUTABLES.write().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Se tiene mientras dura `spawn` (al volver, el hijo ya ha hecho `exec`).
+pub fn spawning() -> RwLockReadGuard<'static, ()> {
+    EXECUTABLES.read().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Crea un ejecutable `name` en `dir` con el cuerpo dado (`#!/bin/sh` implícito).
 pub fn fake_script(dir: &Path, name: &str, body: &str) -> PathBuf {
     use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);
+    let _guard = writing_executable();
     let mut f = std::fs::File::create(&path).expect("create script");
     f.write_all(format!("#!/bin/sh\n{body}").as_bytes()).expect("write script");
-    f.set_permissions(std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
     f.sync_all().expect("sync");
     drop(f);
     path

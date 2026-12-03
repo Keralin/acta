@@ -43,7 +43,7 @@ describe("wave 4 contract (mock)", () => {
     const { api } = createMockApi();
     const list = await api.llmProvidersAvailable();
     expect(list).toEqual([
-      { providerId: "claude-cli", label: "Claude Code (CLI)", kind: "claudeCli", models: ["sonnet", "opus", "haiku"], defaultModel: null, isDefault: true, defaultFor: ["minutes", "chat", "naming"] },
+      { providerId: "claude-cli", label: "Claude Code (CLI)", kind: "claudeCli", models: ["sonnet", "opus", "haiku", "fable"], defaultModel: null, isDefault: true, defaultFor: ["minutes", "chat", "naming"] },
     ]);
   });
 

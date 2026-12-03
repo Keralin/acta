@@ -27,11 +27,11 @@ use acta_core::library::MeetingStore;
 use acta_core::minutes::ImportantMomentDetector;
 use acta_core::processing::{ProcessingPipeline, ProcessingProgress, ProcessingStep};
 use acta_core::recording::{AudioSource, HealthWarning, Levels, SessionEvent};
-use acta_core::screen::{Capture, CapturedFrame, ClipboardImporter, ScreenCapturer, ScreenEvent};
+use acta_core::screen::{Capture, CapturedFrame, ClipboardImporter, ScreenCaptureRequest, ScreenCapturer, ScreenEvent};
 use acta_core::settings::Settings;
-use acta_core::time::Clock;
+use acta_core::time::{Clock, UnixMs};
 use acta_core::transcription::{LiveTranscriber, LivePartial, Transcriber};
-use acta_core::{PortError, PortResult};
+use acta_core::{EventStream, PortError, PortResult};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -121,6 +121,16 @@ pub(crate) enum Msg {
     Req(Request),
     Levels { gen_id: u64, levels: Levels },
     AudioEnded { gen_id: u64, error: Option<String> },
+    /// Resultado de un rearme de la captura de audio (tarea aparte).
+    Rearmed { gen_id: u64, result: PortResult<UnixMs> },
+    /// Resultado de arrancar la captura de pantalla (tarea aparte: puede
+    /// tardar y no debe retrasar ni el audio ni el watchdog).
+    ScreenStarted {
+        gen_id: u64,
+        req: ScreenCaptureRequest,
+        at: UnixMs,
+        result: PortResult<EventStream<ScreenEvent>>,
+    },
     Detection(DetectionEvent),
     Speaker { gen_id: u64, signal: SpeakerSignal },
     Screen { gen_id: u64, event: ScreenEvent },

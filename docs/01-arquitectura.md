@@ -138,6 +138,8 @@ Reglas que no son obvias:
 
 Cada aviso se emite al aparecer y otra vez con `cleared: true` al resolverse. La pastilla lo muestra (punto rojo + `message` en castellano).
 
+Recuperación de `trackStalled`: si una pista sigue parada, el supervisor llama a `AudioSource::rearm()` (parar y volver a arrancar la captura sin cerrar la reunión; el adaptador emite `Restarted` por el mismo stream, el writer tapa el hueco con silencio y no se pierde lo grabado). Hasta 3 intentos con esperas de 5 s (desde el aviso), 15 s y 30 s (desde el intento anterior); el contador se reinicia al volver el audio. Nunca en pausa, parando o con el permiso denegado; el silencio real (frames con ceros) no cuenta como pista parada. Mientras tanto el aviso dice «La pista … no entrega audio. Reintentando…». Aparición y resolución de cada aviso de pista quedan en el log (pista, ms sin frames, si llegó algún frame).
+
 ---
 
 ## 4. Protocolo sidecar ⇄ Rust (v1)
@@ -267,8 +269,9 @@ Durante la grabación, el supervisor guarda las `SpeakerSignal` (roster y hablan
   3. "Speaker N".
 - `confirmed` solo lo pone el usuario. La huella **solo se aprende** cuando el usuario confirma el nombre (`speaker_rename` con `remember: true`).
 - Eco: las utterances de `system` que se solapan ≥ 80 % con una de `mic` de texto casi igual se descartan.
+- «Yo» solo si es voz del usuario: un segmento `mic` que lo explica el audio `system` de la misma ventana (bleed del altavoz) no es «Yo» (`resolve_bleed`; la transcripción en vivo usa la MISMA función y los mismos umbrales). Además, si Teams dijo (roster `muted` del participante `is_self`, señal reciente) que el usuario estaba silenciado y el segmento cae ENTERO en ese tramo (±1,5 s), tampoco se atribuye a «Yo» (`processing::mute`). Sin señal (Meet) solo actúa el filtro de eco. El audio nunca se borra; ante la duda se conserva.
 - Limpieza con LLM (`transcription.llmCleanup`, encendida de fábrica; solo si hay proveedor): tras la fusión y antes del acta, `TranscriptCleaner` corrige el `text` de cada utterance (jerga con el glosario, puntuación, mayúsculas) en tandas de ≤ 40 segmentos / 6 000 caracteres. La respuesta debe traer los mismos ids en el mismo orden; si no, tiempo agotado o error, esa tanda se queda con el texto crudo y no se cachea. Caché `transcript/cleanup.json` (texto → limpio) invalidada por glosario, idioma y versión del prompt.
-- Troceo del audio para el ASR: el sidecar puntúa la pista con Silero VAD, corta en pausas (≥ 3 bloques de 256 ms por debajo de 0,8; tope 13,5 s cortando en el punto más callado), descarta el silencio y decodifica cada tramo en una pasada con tiempos exactos del fichero. Sin VAD, pista entera como antes (`ACTA_ASR_VAD=0` lo fuerza).
+- Troceo del audio para el ASR: el sidecar puntúa la pista con Silero VAD, corta en pausas (≥ 3 bloques de 256 ms por debajo de 0,8; tope 13,5 s cortando en el punto más callado), descarta el silencio y decodifica cada tramo en una pasada con tiempos exactos del fichero. Sin VAD, pista entera como antes (`ACTA_ASR_VAD=0` lo fuerza). Con idioma fijo ≠ inglés esa pasada de pista entera sustituye al reutilizar el ASR en vivo (ventanas cortas), que a veces metía inglés.
 
 ---
 
@@ -286,7 +289,7 @@ Durante la grabación, el supervisor guarda las `SpeakerSignal` (roster y hablan
 |---|---|
 | `claudeCli` | `<binary_path> -p --safe-mode --output-format json --json-schema '<schema>' --tools "" --strict-mcp-config --no-session-persistence --system-prompt '<sys>' [--model m]`. El prompt va **por stdin** y el `cwd` es un directorio temporal vacío. El resultado es `.result` del JSON. **No usar `--bare`**: ignora el login OAuth del usuario. |
 | `codexCli` | `<binary_path> exec --skip-git-repo-check --ephemeral --sandbox read-only --output-schema <fichero> -o <fichero_salida> [-m m] -`, con el prompt por stdin y `cwd` temporal. |
-| `cursorCli` | `<binary_path> -p --output-format json --mode ask --trust [--model m]`, con el prompt por stdin y `cwd` temporal. Sin flags de system prompt ni de esquema: ambos van delante del prompt y el llamador valida el JSON. `--mode ask` es solo lectura (sin escribir ficheros ni ejecutar comandos); nunca `--force`. El resultado es `.result` del JSON. Los modelos de «Reintentar con…» salen de `cursor-agent models`, que depende del plan de la cuenta. |
+| `cursorCli` | `<binary_path> -p --output-format json --mode ask --trust [--model m]`, con el prompt por stdin y `cwd` temporal. Sin flags de system prompt ni de esquema: ambos van delante del prompt y el llamador valida el JSON. `--mode ask` es solo lectura (sin escribir ficheros ni ejecutar comandos); nunca `--force`. El resultado es `.result` del JSON. Los modelos de Ajustes y «Reintentar con…» salen de `llm_list_cli_models` (`cursor-agent models` / `codex debug models` / aliases de Claude). |
 | `openAiCompatible` | `POST {base_url}/chat/completions` con `response_format: {type: json_schema, strict: true}` y streaming SSE. |
 | `builtIn` | `{modelId}`. acta arranca su propio `llama-server` y le habla por la misma API compatible con OpenAI (§15). |
 | `anthropic` | Messages API. La salida estructurada va con una herramienta cuyo `input_schema` es el esquema. La clave está en el Llavero (`SecretRef`). |
@@ -296,6 +299,11 @@ Reglas comunes de los CLI:
 - Se lanzan **solo** con `acta_llm::process::run_supervised` (ya hecho y testeado).
 - Variables extra con `extra_env` (por ejemplo `CLAUDE_CONFIG_DIR`, si el `claude` del usuario es un alias que la fija).
 - Las apps GUI **no heredan el PATH**. `llm_cli_detect` resuelve las rutas con `zsh -lc 'command -v claude'`, también supervisado.
+- Si el CLI termina con código ≠ 0, el motivo se saca de `result` / `error` / `errors` del JSON de stdout (principio del texto), no de las estadísticas del final; si no hay JSON útil, stderr y luego el principio de stdout (`providers/common.rs::cli_failure_detail`).
+
+### 7.2.1 Respaldo entre proveedores
+
+Si el proveedor elegido falla con `Unavailable` o timeout (no con JSON inválido ni cancelación), y `Settings.llm.fallback` está encendido (de fábrica sí), se prueban en orden los demás **activados**, una vez cada uno (`FallbackProvider` en `acta-llm`). Privacidad: un proveedor local (`builtIn` u OpenAI-compatible en este equipo o en la red local) **nunca** cae a uno en la nube. Con «Reintentar con…» / override explícito no hay respaldo. Tras el primer éxito en un mismo procesado, los pasos siguientes empiezan por el que funcionó; el acta se anota con ese proveedor/modelo.
 
 ### 7.3 Esquemas
 
@@ -314,6 +322,7 @@ Reglas comunes de los CLI:
 
 - Entrada (`prompts/minutes.user.md`): metadatos, la lista de capturas como `c1 [mm:ss] slide_change` y el transcript en líneas `[mm:ss|ms] Nombre: texto`. El usuario aparece como `<nombre> (yo)` o, si no ha puesto nombre en Ajustes, solo como `Yo`.
 - Idioma: `Settings.transcription.language` es `"auto"` o un código ISO 639-1. Dirige la pista de idioma del ASR (`settings::language::asr_hint`; `auto` o un idioma que Parakeet no conoce = que lo detecte) y el idioma en que se escriben acta, chat, preguntas en vivo y nombres de grupo (`auto` = el que se habla en la reunión).
+- Parakeet TDT v3 solo usa `language` para filtrar el alfabeto (español ≈ inglés): con idioma fijo ≠ `en` (nunca con `auto`), el procesado final redecodifica la pista entera en lugar de reutilizar el texto del vivo (si falla, usa el vivo), tira muletillas inglesas cortas de baja energía en el mic (`language_filter`) y redecodifica con vecinos los tramos que parecen ingleses sin borrarlos. En vivo, esas muletillas de baja energía en mic no se muestran.
 - `es_mia = true` solo si el responsable es el usuario (`Settings.user` + aliases).
 - acta-llm traduce las refs `cN` a `CaptureId` y las `ts_ms` a `MediaMs` para construir `MinutesOutput`.
 
@@ -440,7 +449,7 @@ Tabla completa de comandos: `crates/acta-core/src/api/commands.rs` (documentaci�
 | Grupos | `groups_list`, `group_create`, `group_update`, `group_delete`, `group_set_favourite{id, favourite}`, `group_add_meeting`, `group_remove_meeting`, `group_suggestions_list`, `group_suggestions_refresh`, `group_suggestion_accept`, `group_suggestion_dismiss` |
 | Búsqueda y chat | `search{query}`, `chat_threads_list`, `chat_thread_create`, `chat_thread_delete`, `chat_messages_list`, `chat_send{threadId, text, providerId?, model?}` (proveedor y modelo solo para esa respuesta; devuelve `ChatSendResult` y luego llegan `chat:delta`) |
 | Huellas | `voiceprints_list`, `voiceprint_delete{id}` |
-| Ajustes y diagnóstico | `settings_get`, `settings_update{settings}`, `llm_provider_test{providerId}`, `llm_cli_detect`, `llm_list_cursor_models{binaryPath, extraEnv}` (modelos de la cuenta de Cursor), `secret_set{providerId, value}`, `secret_delete{providerId}`, `models_status`, `models_download{name}`, `permissions_status`, `permissions_request{kind}`, `open_system_settings{kind}`, `health_get`, `app_info`, `system_profile` (nombre de la cuenta e idiomas de macOS, para la bienvenida), `apps_list` (apps instaladas y en marcha con icono) |
+| Ajustes y diagnóstico | `settings_get`, `settings_update{settings}`, `llm_provider_test{providerId}`, `llm_cli_detect`, `llm_list_cli_models{kind, binaryPath, extraEnv}` (modelos de Claude/Codex/Cursor), `secret_set{providerId, value}`, `secret_delete{providerId}`, `models_status` (incluye `modelId` del producto de voz), `models_download{name}`, `permissions_status`, `permissions_request{kind}`, `open_system_settings{kind}`, `health_get`, `app_info`, `system_profile` (nombre de la cuenta e idiomas de macOS, para la bienvenida), `apps_list` (apps instaladas y en marcha con icono) |
 | Ventanas | `overlay_set_expanded{expanded}`, `main_window_show{meetingId?}` |
 | Arranque | `launch_at_login_get`, `launch_at_login_set{enabled}` (ítem de inicio con SMAppService vía `auto-launch`; se lee siempre del sistema y no se guarda en `Settings`) |
 

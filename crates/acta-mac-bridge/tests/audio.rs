@@ -1,4 +1,5 @@
 //! `MacAudioSource` contra el sidecar falso.
+#![cfg(target_os = "macos")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;
@@ -179,6 +180,31 @@ async fn sidecar_crash_restarts_capture_and_emits_restarted() {
         .unwrap();
     assert_eq!(restart["args"]["system"]["pids"], serde_json::json!([100, 102]));
     source.stop().await.unwrap();
+    client.shutdown().await.unwrap();
+}
+
+/// Rearmar con el sidecar vivo: para, arranca otra vez con los mismos
+/// argumentos y devuelve el nuevo origen; el stream sigue siendo el mismo.
+#[tokio::test]
+async fn rearm_stops_and_starts_again_with_the_same_args_on_the_same_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = start(dir.path(), &audio_cases()).await;
+    let source = MacAudioSource::new(client.clone());
+    let (_, mut stream) = source.start(request()).await.unwrap();
+    assert!(matches!(next(&mut stream).await, AudioEvent::Frame(_)));
+    assert_eq!(source.rearm().await.unwrap(), UnixMs(1_700_000_000_001));
+    // `Restarted` va ANTES de los frames de la captura nueva (su pts vuelve a 0).
+    assert_eq!(next(&mut stream).await, AudioEvent::Restarted { restarted_at: UnixMs(1_700_000_000_001) });
+    assert!(matches!(next(&mut stream).await, AudioEvent::Frame(_)));
+    let cmds: Vec<String> = requests(dir.path())
+        .iter()
+        .map(|r| r["cmd"].as_str().unwrap_or("").to_string())
+        .filter(|c| c.starts_with("capture."))
+        .collect();
+    assert_eq!(cmds, vec!["capture.start", "capture.stop", "capture.start"]);
+    source.stop().await.unwrap();
+    // Sin captura en curso no hay nada que rearmar.
+    assert!(source.rearm().await.is_err());
     client.shutdown().await.unwrap();
 }
 

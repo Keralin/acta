@@ -28,6 +28,21 @@ use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 
 pub const ASR_MODEL: &str = "parakeet-tdt-0.6b-v3";
+/// Carpeta de FluidAudio (`ModelPaths.diarizer`): pyannote community-1.
+pub const DIARIZER_MODEL: &str = "speaker-diarization";
+/// Carpeta de FluidAudio (`ModelPaths.vad`): Silero VAD.
+pub const VAD_MODEL: &str = "silero-vad";
+
+/// Id de producto del rol `asr` | `diarizer` | `vad` (para la UI).
+pub fn voice_model_id(role: &str) -> Option<&'static str> {
+    match role {
+        "asr" => Some(ASR_MODEL),
+        "diarizer" => Some(DIARIZER_MODEL),
+        "vad" => Some(VAD_MODEL),
+        _ => None,
+    }
+}
+
 /// Tope de un trabajo offline (reunión de 4 h a ~100x tiempo real + descarga).
 const JOB_TIMEOUT: Duration = Duration::from_secs(3 * 3600);
 
@@ -426,5 +441,14 @@ mod tests {
         let wav = Path::new("/tmp/x/audio.wav");
         assert_eq!(asr_out_path(wav, Track::System), PathBuf::from("/tmp/x/audio.asr-system.json"));
         assert_eq!(diarization_out_path(wav), PathBuf::from("/tmp/x/audio.diarization.json"));
+    }
+
+    #[test]
+    fn voice_model_ids_match_fluidaudio_folders() {
+        assert_eq!(voice_model_id("asr"), Some(ASR_MODEL));
+        assert_eq!(voice_model_id("diarizer"), Some(DIARIZER_MODEL));
+        assert_eq!(voice_model_id("vad"), Some(VAD_MODEL));
+        assert_eq!(voice_model_id("otro"), None);
+        assert_eq!(ASR_MODEL, "parakeet-tdt-0.6b-v3");
     }
 }

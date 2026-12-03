@@ -331,7 +331,7 @@ pub fn run() {
             commands::launch_at_login_get,
             commands::launch_at_login_set,
             commands::providers_ui::llm_list_models,
-            commands::providers_ui::llm_list_cursor_models,
+            commands::providers_ui::llm_list_cli_models,
             commands::providers_ui::llm_detect_local,
             commands::providers_ui::open_external_url,
             commands::downloads::meeting_export_transcript,

@@ -762,6 +762,8 @@ export interface ModelStatus {
   name: string;
   downloaded: boolean;
   bytes: number | null;
+  /** Id de producto (`parakeet-tdt-0.6b-v3`, …). */
+  modelId?: string | null;
 }
 
 export interface UserIdentity {
@@ -823,6 +825,8 @@ export interface Settings {
     minutesProvider: ProviderId | null;
     chatProvider: ProviderId | null;
     namingProvider: ProviderId | null;
+    /** Si falla el elegido, probar con otro activado (local nunca cae a la nube). */
+    fallback: boolean;
   };
   embeddings: { model: string };
   /** Bienvenida de primer arranque: se marca al terminarla o saltarla. */

@@ -8,10 +8,12 @@
 
 pub mod anthropic;
 pub mod claude;
+pub mod cli_models;
 pub mod codex;
 pub mod common;
 pub mod cursor;
 pub mod detect;
+pub mod fallback;
 pub(crate) mod http;
 pub mod models;
 pub mod openai;
@@ -22,6 +24,7 @@ pub use anthropic::AnthropicProvider;
 pub use claude::ClaudeCliProvider;
 pub use codex::CodexCliProvider;
 pub use cursor::CursorCliProvider;
+pub use fallback::{FallbackProvider, FallbackSticky, FallbackWritten, fallback_candidates, is_local_kind};
 pub use openai::OpenAiCompatibleProvider;
 
 use acta_core::llm::*;

@@ -20,7 +20,9 @@
 pub mod captures;
 pub mod energy;
 pub mod glossary;
+pub mod language_filter;
 pub mod merge;
+pub mod mute;
 pub mod voiceprints;
 
 use crate::concat::{finalize_audio, remove_segments};
@@ -136,6 +138,27 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> PortResult<T> + Send + 
         .map_err(|e| PortError::Internal(format!("join: {e}")))?
 }
 
+/// Hasta dónde llega un tramo vecino para dar contexto al volver a decodificar.
+const NEIGHBOUR_MS: u64 = 12_000;
+
+/// Muestras `[start_ms, end_ms)` de un WAV mono.
+fn read_wav_range(path: &Path, start_ms: u64, end_ms: u64) -> PortResult<(u32, Vec<i16>)> {
+    let mut r = hound::WavReader::open(path).map_err(|e| PortError::Io(format!("{}: {e}", path.display())))?;
+    let rate = r.spec().sample_rate;
+    let from = (start_ms.saturating_mul(u64::from(rate)) / 1000).min(u64::from(r.duration()));
+    let to = (end_ms.saturating_mul(u64::from(rate)) / 1000).min(u64::from(r.duration()));
+    if to <= from {
+        return Ok((rate, Vec::new()));
+    }
+    r.seek(from as u32).map_err(|e| PortError::Io(e.to_string()))?;
+    let n = (to - from) as usize;
+    let mut samples = Vec::with_capacity(n);
+    for s in r.samples::<i16>().take(n) {
+        samples.push(s.map_err(|e| PortError::Io(e.to_string()))?);
+    }
+    Ok((rate, samples))
+}
+
 /// Pares inicio/fin de `screen.jsonl` → tramos en tiempo media.
 pub fn screen_shares(events: &[ScreenEvent], manifest: &SessionManifest) -> Vec<ScreenShare> {
     let mut out: Vec<ScreenShare> = Vec::new();
@@ -222,37 +245,149 @@ impl DefaultPipeline {
         }
         // `auto` (o un idioma que el transcriptor no conoce): que lo detecte él.
         let language = acta_core::settings::language::asr_hint(&self.settings.transcription.language);
+        // Con idioma fijo ≠ inglés: la pista entera (VAD con más contexto) en
+        // lugar del texto del vivo; si falla, se usa el vivo como respaldo.
+        let prefer_full = language_filter::applies(&self.settings.transcription.language);
         for (i, track) in Track::ALL.into_iter().enumerate() {
             let wav = self.layout.track_wav(id, track);
-            // Primera vez tras grabar con transcripción en vivo: solo falta la
-            // cola. «Reintentar» (ya hay caché) transcribe la pista entera.
-            let live = if wav.exists() && !self.layout.asr_cache_json(id, track).exists() {
-                crate::live::finish_track(&self.layout, id, track, self.transcriber.as_ref(), language.clone()).await?
-            } else {
-                None
-            };
-            let segments = if let Some(segments) = live {
-                segments
+            let cache_miss = wav.exists() && !self.layout.asr_cache_json(id, track).exists();
+            let mut segments = if prefer_full && wav.exists() {
+                match self
+                    .transcriber
+                    .transcribe(
+                        TranscribeRequest { wav_path: wav.clone(), track, language: language.clone() },
+                        None,
+                    )
+                    .await
+                {
+                    Ok(segs) => segs,
+                    Err(e) if cache_miss => {
+                        tracing::warn!(track = track.as_str(), "redecodificación de la pista fallida; se usa el vivo: {e}");
+                        crate::live::finish_track(&self.layout, id, track, self.transcriber.as_ref(), language.clone())
+                            .await?
+                            .unwrap_or_default()
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else if cache_miss {
+                // Primera vez tras grabar con transcripción en vivo: solo falta la cola.
+                match crate::live::finish_track(&self.layout, id, track, self.transcriber.as_ref(), language.clone()).await? {
+                    Some(segs) => segs,
+                    None if wav.exists() => {
+                        self.transcriber
+                            .transcribe(
+                                TranscribeRequest { wav_path: wav.clone(), track, language: language.clone() },
+                                None,
+                            )
+                            .await?
+                    }
+                    None => Vec::new(),
+                }
             } else if wav.exists() {
+                // «Reintentar» (ya hay caché) transcribe la pista entera.
                 self.transcriber
                     .transcribe(
-                        TranscribeRequest {
-                            wav_path: wav,
-                            track,
-                            language: language.clone(),
-                        },
+                        TranscribeRequest { wav_path: wav.clone(), track, language: language.clone() },
                         None,
                     )
                     .await?
             } else {
                 Vec::new()
             };
+            if prefer_full && wav.exists() && !segments.is_empty() {
+                segments = self.refine_language(id, track, &wav, language.clone(), segments).await;
+            }
             write_json(&self.layout.asr_cache_json(id, track), &segments)?;
             if i == 0 {
                 progress.progress(id, ProcessingStep::Transcribing, 0.5);
             }
         }
         Ok(())
+    }
+
+    /// Tira muletillas inglesas de baja energía en mic y redecodifica con más
+    /// contexto los tramos que parecen ingleses (nunca los borra).
+    async fn refine_language(
+        &self,
+        id: MeetingId,
+        track: Track,
+        wav: &Path,
+        language: Option<String>,
+        segments: Vec<AsrSegment>,
+    ) -> Vec<AsrSegment> {
+        let wav_for_env = wav.to_path_buf();
+        let mic_env = if track == Track::Mic {
+            blocking(move || energy::Envelope::from_wav(&wav_for_env)).await.ok()
+        } else {
+            None
+        };
+        let mut segments = language_filter::drop_fillers(segments, track, mic_env.as_ref());
+        let foreign: Vec<usize> = language_filter::plan(&segments, track, mic_env.as_ref())
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, a)| (a == language_filter::Action::Redecode).then_some(i))
+            .collect();
+        for i in foreign {
+            let Some(seg) = segments.get(i) else { continue };
+            // Solo vecinos cercanos: un hueco largo no da contexto.
+            let win_start = match i.checked_sub(1).and_then(|p| segments.get(p)) {
+                Some(p) if seg.start_ms.saturating_sub(p.start_ms) <= NEIGHBOUR_MS => p.start_ms,
+                _ => seg.start_ms,
+            };
+            let win_end = match segments.get(i + 1) {
+                Some(n) if n.end_ms.saturating_sub(seg.end_ms) <= NEIGHBOUR_MS => n.end_ms,
+                _ => seg.end_ms,
+            };
+            if (win_start, win_end) == (seg.start_ms, seg.end_ms) {
+                continue;
+            }
+            let orig_start = seg.start_ms;
+            let orig_end = seg.end_ms;
+            let orig_text = seg.text.clone();
+            match self.redecode_range(id, track, wav, language.clone(), win_start, win_end).await {
+                Ok(decoded) => {
+                    let rel0 = orig_start.saturating_sub(win_start);
+                    let rel1 = orig_end.saturating_sub(win_start);
+                    let Some(new_text) = language_filter::text_within(&decoded, rel0, rel1) else { continue };
+                    if language_filter::prefer_less_english(&orig_text, &new_text) == new_text.as_str()
+                        && let Some(s) = segments.get_mut(i)
+                    {
+                        s.text = new_text;
+                        s.words.clear();
+                    }
+                }
+                Err(e) => tracing::warn!(track = track.as_str(), "redecodificación con vecinos fallida: {e}"),
+            }
+        }
+        segments
+    }
+
+    async fn redecode_range(
+        &self,
+        id: MeetingId,
+        track: Track,
+        wav: &Path,
+        language: Option<String>,
+        start_ms: u64,
+        end_ms: u64,
+    ) -> PortResult<Vec<AsrSegment>> {
+        if end_ms <= start_ms {
+            return Ok(Vec::new());
+        }
+        let wav = wav.to_path_buf();
+        let (rate, samples) = blocking(move || read_wav_range(&wav, start_ms, end_ms)).await?;
+        if samples.is_empty() {
+            return Ok(Vec::new());
+        }
+        let out = self.layout.live_window_wav(id, track);
+        crate::live::write_wav(&out, rate, &samples)?;
+        let r = self
+            .transcriber
+            .transcribe(TranscribeRequest { wav_path: out.clone(), track, language }, None)
+            .await;
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(out.with_extension(format!("asr-{}.json", track.as_str())));
+        r
     }
 
     async fn diarize(&self, id: MeetingId) -> PortResult<()> {
@@ -342,6 +477,10 @@ impl DefaultPipeline {
         }
         let previous = self.store.get_transcript(id).await?;
         let levels = self.track_levels(id).await;
+        // Sin manifiesto o sin señal de Teams no hay tramos silenciados.
+        let mute = read_manifest(&self.layout, id)
+            .ok()
+            .map(|m| mute::MuteTimeline::from_signals(&signals, &m));
         let mut transcript = merge_transcript(
             id,
             MergeInput {
@@ -353,6 +492,7 @@ impl DefaultPipeline {
                 voiceprints,
                 previous,
                 levels,
+                mute,
             },
         );
         self.clean_with_llm(&mut transcript).await;

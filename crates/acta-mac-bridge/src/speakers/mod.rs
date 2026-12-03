@@ -34,6 +34,7 @@ fn map(event: Event, pid: i32, at: UnixMs) -> Option<SpeakerSignal> {
                 .map(|p| Participant {
                     name: p.name,
                     is_self: p.is_self,
+                    muted: p.muted,
                 })
                 .collect(),
             at,

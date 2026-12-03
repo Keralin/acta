@@ -1,7 +1,7 @@
 //! `AppCore`: la lógica de todos los comandos, sin tipos de Tauri (se prueba
 //! con el store real en un directorio temporal y adaptadores falsos).
 
-use crate::llm::{KeychainResolver, build_provider};
+use crate::llm::{BuildOpts, KeychainResolver, build_provider_with};
 use crate::native::NativePorts;
 use crate::pipeline::{DynamicPipeline, LlmOverrides, SharedSettings, read};
 use acta_audio::processing::voiceprints::rename_speaker;
@@ -598,7 +598,12 @@ impl AppCore {
         }
         let settings = self.settings();
         // Sin proveedor (o con uno que no arranca) las sugerencias van sin nombre.
-        let namer = match build_provider(&settings, self.factory.as_ref(), settings.llm.naming_provider.as_ref()) {
+        let namer = match build_provider_with(
+            &settings,
+            self.factory.clone(),
+            settings.llm.naming_provider.as_ref(),
+            BuildOpts { fallback: true, ..Default::default() },
+        ) {
             Ok((_, p)) => Some(LlmGroupNamer::new(p, settings.user.display_name.clone()).with_language(settings.transcription.language.clone())),
             Err(e) => {
                 if !suggestions.is_empty() {
@@ -703,8 +708,15 @@ impl AppCore {
             .find(|t| t.id == thread_id)
             .ok_or_else(|| PortError::NotFound("No existe esa conversación.".into()))?;
         let history = self.store.list_messages(thread_id).await?;
+        let explicit = provider_id.is_some();
         let (settings, wanted) = self.one_off_provider(provider_id, model)?;
-        let (cfg, provider) = build_provider(&settings, self.factory.as_ref(), wanted.as_ref())?;
+        // Con proveedor pedido a mano («Reintentar con…» / selector) no hay respaldo.
+        let (cfg, provider) = build_provider_with(
+            &settings,
+            self.factory.clone(),
+            wanted.as_ref(),
+            BuildOpts { fallback: !explicit, ..Default::default() },
+        )?;
         let user_message = ChatMessage {
             id: ChatMessageId::new(),
             thread_id,
@@ -828,8 +840,14 @@ impl AppCore {
             return Err(PortError::InvalidInput("Escribe una pregunta.".into()));
         }
         let segments = self.live_transcript_get(session_id).await?.segments;
+        let explicit = provider_id.is_some();
         let (settings, wanted) = self.one_off_provider(provider_id, model)?;
-        let (_, provider) = build_provider(&settings, self.factory.as_ref(), wanted.as_ref())?;
+        let (_, provider) = build_provider_with(
+            &settings,
+            self.factory.clone(),
+            wanted.as_ref(),
+            BuildOpts { fallback: !explicit, ..Default::default() },
+        )?;
         let request =
             acta_llm::live::live_ask_request(&segments, &question, &settings.user.display_name, &settings.transcription.language);
         let request_id = ChatMessageId::new().to_string();
@@ -921,10 +939,14 @@ impl AppCore {
     }
 
     /// Proveedores activados y sus modelos elegibles («Reintentar con…»).
+    /// Las consultas a CLI/HTTP van en paralelo (tope 5 s) con caché corta.
     pub async fn llm_providers_available(&self) -> PortResult<Vec<AvailableProvider>> {
         use acta_core::llm::ProviderKind;
+        use acta_llm::providers::cli_models::{self, CliKind};
+        use std::time::Duration;
+
         let settings = self.settings();
-        let roles = |id: &ProviderId| {
+        let roles_of = |id: &ProviderId| {
             let l = &settings.llm;
             [("minutes", &l.minutes_provider), ("chat", &l.chat_provider), ("naming", &l.naming_provider)]
                 .into_iter()
@@ -932,44 +954,69 @@ impl AppCore {
                 .map(|(r, _)| r.to_owned())
                 .collect::<Vec<_>>()
         };
-        let mut out = Vec::new();
-        for cfg in settings.llm.providers.iter().filter(|p| p.enabled) {
-            let configured = crate::llm::model_of(cfg);
-            let (kind, mut models): (&str, Vec<String>) = match &cfg.kind {
-                ProviderKind::ClaudeCli { .. } => ("claudeCli", ["sonnet", "opus", "haiku"].map(String::from).to_vec()),
-                ProviderKind::CodexCli { .. } => ("codexCli", vec![]),
-                ProviderKind::CursorCli { binary_path, extra_env, .. } => {
-                    let listed = acta_llm::providers::cursor::list_models(binary_path, extra_env, std::time::Duration::from_secs(5)).await;
-                    ("cursorCli", listed.inspect_err(|e| tracing::warn!("cursor-agent models: {e}")).unwrap_or_default())
+        let timeout = Duration::from_secs(5);
+        let enabled: Vec<_> = settings.llm.providers.iter().filter(|p| p.enabled).cloned().collect();
+        let mut jobs = Vec::with_capacity(enabled.len());
+        for cfg in enabled {
+            let secrets = self.secrets.clone();
+            let local_llm = self.local_llm.clone();
+            let hardware_override = self.hardware_override.clone();
+            let layout_root = self.layout.root().to_path_buf();
+            let default_for = roles_of(&cfg.id);
+            let is_default = default_for.iter().any(|r| r == "minutes");
+            jobs.push(async move {
+                let configured = crate::llm::model_of(&cfg);
+                let (kind, mut models): (&str, Vec<String>) = match &cfg.kind {
+                    ProviderKind::ClaudeCli { .. } => ("claudeCli", cli_models::claude_aliases()),
+                    ProviderKind::CodexCli { binary_path, extra_env, .. } => {
+                        let listed = cli_models::list_models_cached(CliKind::Codex, binary_path, extra_env, timeout).await;
+                        ("codexCli", listed.inspect_err(|e| tracing::warn!("codex debug models: {e}")).unwrap_or_default())
+                    }
+                    ProviderKind::CursorCli { binary_path, extra_env, .. } => {
+                        let listed = cli_models::list_models_cached(CliKind::Cursor, binary_path, extra_env, timeout).await;
+                        ("cursorCli", listed.inspect_err(|e| tracing::warn!("cursor-agent models: {e}")).unwrap_or_default())
+                    }
+                    ProviderKind::Anthropic { .. } => ("anthropic", vec![]),
+                    ProviderKind::BuiltIn { .. } => {
+                        let hw = match hardware_override {
+                            Some(h) => h,
+                            None => crate::system::hardware_info(&layout_root).await,
+                        };
+                        (
+                            "builtIn",
+                            local_llm
+                                .status(hw)
+                                .await
+                                .models
+                                .into_iter()
+                                .filter(|m| m.downloaded)
+                                .map(|m| m.model.id)
+                                .collect(),
+                        )
+                    }
+                    ProviderKind::OpenAiCompatible { base_url, api_key, .. } => {
+                        let key = api_key.as_ref().and_then(|r| secrets.get(r).ok().flatten());
+                        let listed = acta_llm::providers::models::list_models(base_url, key.as_deref(), timeout).await;
+                        ("openAiCompatible", listed.unwrap_or_default())
+                    }
+                };
+                if let Some(m) = &configured
+                    && !models.contains(m)
+                {
+                    models.insert(0, m.clone());
                 }
-                ProviderKind::Anthropic { .. } => ("anthropic", vec![]),
-                ProviderKind::BuiltIn { .. } => (
-                    "builtIn",
-                    self.local_llm_status().await.map(|s| s.models.into_iter().filter(|m| m.downloaded).map(|m| m.model.id).collect()).unwrap_or_default(),
-                ),
-                ProviderKind::OpenAiCompatible { base_url, api_key, .. } => {
-                    let key = api_key.as_ref().and_then(|r| self.secrets.get(r).ok().flatten());
-                    let listed = acta_llm::providers::models::list_models(base_url, key.as_deref(), std::time::Duration::from_secs(5)).await;
-                    ("openAiCompatible", listed.unwrap_or_default())
+                AvailableProvider {
+                    provider_id: cfg.id.clone(),
+                    label: cfg.label.clone(),
+                    kind: kind.to_owned(),
+                    models,
+                    default_model: configured,
+                    is_default,
+                    default_for,
                 }
-            };
-            if let Some(m) = &configured
-                && !models.contains(m)
-            {
-                models.insert(0, m.clone());
-            }
-            let default_for = roles(&cfg.id);
-            out.push(AvailableProvider {
-                provider_id: cfg.id.clone(),
-                label: cfg.label.clone(),
-                kind: kind.to_owned(),
-                models,
-                default_model: configured,
-                is_default: default_for.iter().any(|r| r == "minutes"),
-                default_for,
             });
         }
-        Ok(out)
+        Ok(futures::future::join_all(jobs).await)
     }
 
     pub async fn llm_cli_detect(&self) -> PortResult<CliDetection> {
@@ -1230,7 +1277,12 @@ async fn suggest_group_title(
     if page.items.is_empty() {
         return Err(PortError::InvalidInput("El grupo aún no tiene reuniones de las que sacar un título.".into()));
     }
-    let (_, provider) = build_provider(&settings, factory.as_ref(), settings.llm.naming_provider.as_ref())?;
+    let (_, provider) = build_provider_with(
+        &settings,
+        factory,
+        settings.llm.naming_provider.as_ref(),
+        BuildOpts { fallback: true, ..Default::default() },
+    )?;
     let mut metas = Vec::new();
     for m in &page.items {
         let summary = store.get_minutes(m.id).await?.map(|x| x.summary_md).unwrap_or_default();

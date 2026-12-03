@@ -1,5 +1,6 @@
 //! Adaptadores de puertos (speakers, screen, ASR, diarización, permisos,
 //! modelos) contra el sidecar falso.
+#![cfg(target_os = "macos")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;
@@ -67,6 +68,9 @@ async fn speakers_maps_roster_and_active_for_the_watched_pid() {
             assert_eq!(at, UnixMs(1_700_000_000_000));
             assert_eq!(participants.len(), 2);
             assert!(participants[1].is_self);
+            // Teams dice quién está silenciado: se conserva (null = no se sabe).
+            assert_eq!(participants[0].muted, Some(true));
+            assert_eq!(participants[1].muted, None);
         }
         other => panic!("{other:?}"),
     }

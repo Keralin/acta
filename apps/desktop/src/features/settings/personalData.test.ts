@@ -38,7 +38,7 @@ describe("sin datos personales del autor", () => {
     const s = freshSettings();
     expect(s.user).toEqual({ displayName: "", aliases: [] });
     expect(s.transcription.language).toBe("auto");
-    expect(s.llm).toEqual({ providers: [], minutesProvider: null, chatProvider: null, namingProvider: null });
+    expect(s.llm).toEqual({ providers: [], minutesProvider: null, chatProvider: null, namingProvider: null, fallback: true });
     expect(s.onboarding.completed).toBe(false);
   });
 });
