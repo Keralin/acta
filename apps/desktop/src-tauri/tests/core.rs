@@ -259,6 +259,27 @@ async fn while_a_meeting_is_being_trimmed_it_cannot_be_trimmed_reprocessed_or_de
     assert!(r.core.meeting_reprocess(ReprocessRequest { meeting_id: id, steps: vec![], llm: None }).await.is_ok());
 }
 
+/// Borrar y reprocesar toman la misma puerta que el recorte mientras actúan:
+/// con una de ellas en marcha, un recorte no puede empezar.
+#[tokio::test]
+async fn a_delete_or_reprocess_in_flight_blocks_a_trim_of_the_same_meeting() {
+    use acta_core::processing::ReprocessRequest;
+    let r = rig().await;
+    let id = meeting(&r.core, 5).await;
+    let ready = MeetingPatch { status: Some(MeetingStatus::Ready), duration: Some(MediaMs(3_000)), ..MeetingPatch::default() };
+    r.core.store.patch_meeting(id, ready).await.unwrap();
+
+    // Una y otra se sueltan al terminar, también si fallan.
+    r.core.meeting_reprocess(ReprocessRequest { meeting_id: id, steps: vec![], llm: None }).await.unwrap();
+    assert!(r.core.trimming.lock().unwrap().is_empty(), "el reproceso suelta la puerta");
+    let missing = MeetingId::from_u128(998);
+    assert!(r.core.meeting_reprocess(ReprocessRequest { meeting_id: missing, steps: vec![], llm: None }).await.is_err());
+    assert!(r.core.trimming.lock().unwrap().is_empty(), "también si falla");
+
+    r.core.meeting_delete(id).await.unwrap();
+    assert!(r.core.trimming.lock().unwrap().is_empty(), "el borrado suelta la puerta");
+}
+
 #[test]
 fn the_trim_command_is_in_the_contract() {
     assert_eq!(acta_core::api::command_names::MEETING_TRIM, "meeting_trim");

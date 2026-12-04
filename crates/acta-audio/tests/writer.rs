@@ -824,6 +824,58 @@ fn trim_refuses_segment_paths_outside_the_meeting() {
     assert_eq!(wav_len(&layout.track_wav(mid(), Track::Mic)), 48_000, "el audio sigue entero");
 }
 
+#[cfg(unix)]
+#[test]
+fn trim_refuses_a_segment_that_is_a_symlink_to_outside() {
+    use acta_audio::concat::{finalize_audio, trim_audio};
+    use acta_audio::writer::write_manifest_atomic;
+    use acta_core::PortError;
+    use acta_core::time::MediaMs;
+    let root = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(root.path());
+    let mut w = SegmentWriter::create(cfg(root.path(), 1), T0).unwrap();
+    push_n(&mut w, Track::Mic, 0, 30, 800);
+    w.finish(StopReason::User, T0.plus_ms(3_000)).unwrap();
+    finalize_audio(&layout, mid()).unwrap();
+    let victim = root.path().join("ajeno.wav");
+    std::fs::write(&victim, b"no tocar").unwrap();
+    let mut m = read_manifest(&layout, mid()).unwrap();
+    let seg = layout.segment_path(mid(), Track::Mic, 2);
+    std::fs::remove_file(&seg).unwrap();
+    std::os::unix::fs::symlink(&victim, &seg).unwrap();
+    m.tracks.iter_mut().find(|t| t.track == Track::Mic).unwrap().segments[2].file =
+        seg.strip_prefix(layout.meeting_dir(mid())).unwrap().to_string_lossy().into_owned();
+    write_manifest_atomic(&layout, &m).unwrap();
+
+    let r = trim_audio(&layout, mid(), MediaMs(1_000));
+
+    assert!(matches!(r, Err(PortError::InvalidInput(_))), "{r:?}");
+    assert_eq!(std::fs::read(&victim).unwrap(), b"no tocar", "el enlace no se sigue ni se borra el destino");
+    assert_eq!(wav_len(&layout.track_wav(mid(), Track::Mic)), 48_000, "el audio sigue entero");
+}
+
+#[test]
+fn a_leading_dot_slash_in_a_segment_path_is_accepted() {
+    use acta_audio::concat::{finalize_audio, trim_audio};
+    use acta_audio::writer::write_manifest_atomic;
+    use acta_core::time::MediaMs;
+    let root = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(root.path());
+    let mut w = SegmentWriter::create(cfg(root.path(), 1), T0).unwrap();
+    push_n(&mut w, Track::Mic, 0, 30, 800);
+    w.finish(StopReason::User, T0.plus_ms(3_000)).unwrap();
+    finalize_audio(&layout, mid()).unwrap();
+    let mut m = read_manifest(&layout, mid()).unwrap();
+    for seg in &mut m.tracks.iter_mut().find(|t| t.track == Track::Mic).unwrap().segments {
+        seg.file = format!("./{}", seg.file);
+    }
+    write_manifest_atomic(&layout, &m).unwrap();
+
+    trim_audio(&layout, mid(), MediaMs(1_000)).unwrap();
+
+    assert_eq!(wav_len(&layout.track_wav(mid(), Track::Mic)), 16_000);
+}
+
 /// La transcripción en vivo ve exactamente lo que se escribe (huecos incluidos).
 #[test]
 fn the_live_tap_sees_the_written_samples_with_gaps_filled() {

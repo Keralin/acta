@@ -76,14 +76,16 @@ pub struct AppCore {
     pub trimming: Arc<Mutex<HashSet<MeetingId>>>,
 }
 
-/// Marca una reunión como «recortándose» mientras vive; la suelta al salir,
-/// también si el recorte falla a medias.
+/// Marca una reunión como «ocupada» (recortándose, borrándose o encolando un
+/// reproceso) mientras vive; la suelta al salir, también si falla a medias.
+/// Es la única puerta: tomarla es atómico, así que dos operaciones sobre la
+/// misma reunión no pueden solaparse.
 struct TrimClaim(Arc<Mutex<HashSet<MeetingId>>>, MeetingId);
 
 impl TrimClaim {
-    fn take(set: &Arc<Mutex<HashSet<MeetingId>>>, id: MeetingId) -> PortResult<Self> {
+    fn take(set: &Arc<Mutex<HashSet<MeetingId>>>, id: MeetingId, busy: &str) -> PortResult<Self> {
         if !set.lock().unwrap_or_else(|p| p.into_inner()).insert(id) {
-            return Err(PortError::InvalidInput("Ya se está recortando esta reunión.".into()));
+            return Err(PortError::InvalidInput(busy.into()));
         }
         Ok(Self(set.clone(), id))
     }
@@ -418,9 +420,7 @@ impl AppCore {
         if Self::recording_meeting(&snap.state) == Some(id) {
             return Err(PortError::InvalidInput("Para la grabación antes de borrarla.".into()));
         }
-        if self.trimming.lock().unwrap_or_else(|p| p.into_inner()).contains(&id) {
-            return Err(PortError::InvalidInput("Espera a que termine el recorte para borrarla.".into()));
-        }
+        let _claim = TrimClaim::take(&self.trimming, id, "Espera a que termine la operación en curso para borrarla.")?;
         // Cortar el procesado es best-effort: si no contesta, se borra igual.
         let _ = self.supervisor.cancel_processing(id).await;
         match self.store.delete_meeting(id).await {
@@ -437,7 +437,7 @@ impl AppCore {
     /// «Recortar aquí»: lo grabado desde `end` (audio, capturas, lo transcrito)
     /// se borra y la reunión se vuelve a procesar entera, sin ese tramo.
     pub async fn meeting_trim(&self, id: MeetingId, end: acta_core::time::MediaMs) -> PortResult<()> {
-        let _claim = TrimClaim::take(&self.trimming, id)?;
+        let _claim = TrimClaim::take(&self.trimming, id, "Ya se está recortando o procesando esta reunión.")?;
         let meeting = self.store.get_meeting(id).await?.ok_or_else(|| PortError::NotFound("No existe esa reunión.".into()))?;
         if !matches!(meeting.status, MeetingStatus::Ready | MeetingStatus::Failed) {
             return Err(PortError::InvalidInput("Espera a que la reunión termine de grabarse y procesarse.".into()));
@@ -470,9 +470,8 @@ impl AppCore {
         if self.store.get_meeting(request.meeting_id).await?.is_none() {
             return Err(PortError::NotFound("No existe esa reunión.".into()));
         }
-        if self.trimming.lock().unwrap_or_else(|p| p.into_inner()).contains(&request.meeting_id) {
-            return Err(PortError::InvalidInput("Espera a que termine el recorte; después se reprocesa sola.".into()));
-        }
+        let _claim =
+            TrimClaim::take(&self.trimming, request.meeting_id, "Espera a que termine la operación en curso; después se reprocesa.")?;
         if let Some(o) = request.llm {
             self.check_provider(&o.provider_id)?;
             self.llm_overrides.lock().unwrap_or_else(|p| p.into_inner()).insert(request.meeting_id, o);

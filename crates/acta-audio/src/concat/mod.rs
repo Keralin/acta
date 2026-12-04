@@ -92,14 +92,27 @@ fn segment_file(layout: &DataLayout, manifest: &SessionManifest, seg: &SegmentIn
     inside(&layout.meeting_dir(manifest.meeting_id), &seg.file)
 }
 
-/// `rel` dentro de `dir`. Un manifiesto roto (ruta absoluta, `..`) no puede
-/// llevar a leer, truncar o borrar ficheros de fuera de la reunión.
+/// `rel` dentro de `dir`. Un manifiesto roto (ruta absoluta, `..`, enlace
+/// simbólico) no puede llevar a leer, truncar o borrar ficheros de fuera de la
+/// reunión. Un `./` delante se tolera y se quita.
 fn inside(dir: &Path, rel: &str) -> PortResult<PathBuf> {
-    let rel = Path::new(rel);
-    if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
-        return Err(PortError::InvalidInput(format!("El segmento «{}» sale de la carpeta de la reunión.", rel.display())));
+    let escapes = || PortError::InvalidInput(format!("El segmento «{rel}» sale de la carpeta de la reunión."));
+    let mut path = dir.to_path_buf();
+    for c in Path::new(rel).components() {
+        match c {
+            Component::Normal(name) => path.push(name),
+            Component::CurDir => continue,
+            _ => return Err(escapes()),
+        }
+        // Un enlace simbólico en el camino (carpeta o fichero) puede apuntar fuera.
+        if path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(escapes());
+        }
     }
-    Ok(dir.join(rel))
+    if path == dir {
+        return Err(escapes());
+    }
+    Ok(path)
 }
 
 /// Une los segmentos de una pista en `audio/<track>.wav` (vía `.tmp` + rename).
