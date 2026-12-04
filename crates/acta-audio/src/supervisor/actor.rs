@@ -5,16 +5,16 @@
 
 use super::capture::{CaptureCore, SharedCore, lock, spawn_pump};
 use super::files::{append_jsonl, place_frame};
-use super::gate::CaptureGate;
+use super::gate::{CaptureGate, Sharing};
 use super::queue::{Queue, spawn_queue};
 use super::{Msg, Request, SupervisorConfig, SupervisorEvent, SupervisorPorts};
 use crate::processing::manifest_duration;
-use crate::recovery::{recover, scan_incomplete};
+use crate::recovery::{discard_orphan, orphan_dirs, recover, scan_incomplete};
 use crate::watchdog::Watchdog;
 use crate::writer::{SegmentWriter, SegmentWriterConfig, read_manifest};
 use acta_core::EventStream;
 use acta_core::api::{MeetingUpdated, SessionSnapshot};
-use acta_core::detection::{DetectionConfig, DetectionEvent, MeetingApp, Platform};
+use acta_core::detection::{DetectionConfig, DetectionEvent, MeetingApp, Platform, SpeakerSignal};
 use acta_core::ids::MeetingId;
 use acta_core::library::{MeetingPatch, MeetingQuery, MeetingStatus, NewMeeting};
 use acta_core::permissions::PermissionKind;
@@ -24,7 +24,9 @@ use acta_core::recording::{
     MicTarget, PromptKind, RandomIds, SessionEvent, SessionState, StopReason, SystemTarget, Track, TrackInfo,
     stalled_gave_up_message, stalled_retrying_message,
 };
-use acta_core::screen::{Capture, CaptureReason, CapturedFrame, ScreenCaptureRequest, ScreenCapturer, ScreenEvent};
+use acta_core::screen::{
+    Capture, CaptureReason, CapturedFrame, ScreenCaptureRequest, ScreenCapturer, ScreenEvent, ShareSource,
+};
 use acta_core::settings::Settings;
 use acta_core::time::{MediaMs, UnixMs};
 use acta_core::{PortError, PortResult};
@@ -161,6 +163,8 @@ struct Recording {
     clipboard_on: bool,
     live_on: bool,
     screen_sharing: bool,
+    /// Origen de la última `ShareStarted` (`ax` vs `frame`).
+    share_source: ShareSource,
     capture_count: u32,
     gate: CaptureGate,
     rearm: RearmState,
@@ -244,6 +248,7 @@ impl Actor {
     /// Recupera sesiones que quedaron a medias (crash), reencola reuniones
     /// sin terminar de procesar y arranca la detección.
     pub async fn startup(&mut self) {
+        self.discard_orphans().await;
         let layout = self.ports.layout.clone();
         let incomplete = tokio::task::spawn_blocking(move || scan_incomplete(&layout))
             .await
@@ -262,6 +267,33 @@ impl Actor {
         }
         self.requeue_unfinished(&incomplete).await;
         self.start_detector().await;
+    }
+
+    /// Restos de un borrado que el paso en marcha volvió a crear: carpeta sin
+    /// manifiesto y sin fila. Solo se quita si dentro no hay nada que se pueda perder.
+    async fn discard_orphans(&self) {
+        let layout = self.ports.layout.clone();
+        let ids = match tokio::task::spawn_blocking(move || orphan_dirs(&layout)).await {
+            Ok(Ok(ids)) => ids,
+            Ok(Err(e)) => {
+                tracing::warn!("no se pudieron buscar carpetas huérfanas: {e}");
+                return;
+            }
+            Err(e) => {
+                tracing::warn!("no se pudieron buscar carpetas huérfanas: {e}");
+                return;
+            }
+        };
+        for id in ids {
+            match self.ports.store.get_meeting(id).await {
+                Ok(None) => {
+                    let layout = self.ports.layout.clone();
+                    let _ = tokio::task::spawn_blocking(move || discard_orphan(&layout, id)).await;
+                }
+                Ok(Some(_)) => {}
+                Err(e) => tracing::warn!(%id, "no se pudo comprobar una carpeta huérfana: {e}"),
+            }
+        }
     }
 
     /// Reuniones en `recording`/`processing` cuyo audio ya está cerrado: la
@@ -373,14 +405,35 @@ impl Actor {
             }
             Msg::Detection(ev) => self.on_detection(ev).await,
             Msg::Speaker { gen_id, signal } => {
-                if let Some(r) = self.rec.as_ref().filter(|r| r.gen_id == gen_id) {
-                    let path = self.ports.layout.live_speakers_path(r.meeting_id);
-                    if let Err(e) = append_jsonl(&path, &signal) {
-                        tracing::warn!("no se pudo guardar la señal de hablante: {e}");
-                    }
-                    if let Some(session) = &r.live_session {
-                        let at = lock(&r.core).wall_to_media(signal.at());
-                        session.on_speaker_signal(&signal, at.0);
+                let Some(r) = self.rec.as_ref().filter(|r| r.gen_id == gen_id) else {
+                    return true;
+                };
+                let core = r.core.clone();
+                let meeting_id = r.meeting_id;
+                let live_session = r.live_session.clone();
+                if matches!(signal, SpeakerSignal::AccessibilityMissing { .. }) {
+                    let at = signal.at();
+                    lock(&core).watchdog.on_permission_missing(PermissionKind::Accessibility, at);
+                    let ws = lock(&core).watchdog.tick(at, None);
+                    self.handle_warnings(ws);
+                    return true;
+                }
+                // Roster/activo implica que el sidecar ya lee AX: quita el aviso.
+                lock(&core).watchdog.on_permission_granted(PermissionKind::Accessibility);
+                let path = self.ports.layout.live_speakers_path(meeting_id);
+                if signal.persist()
+                    && let Err(e) = append_jsonl(&path, &signal)
+                {
+                    tracing::warn!("no se pudo guardar la señal de hablante: {e}");
+                }
+                if let Some(session) = live_session {
+                    let at = lock(&core).wall_to_media(signal.at());
+                    let renamed = session.on_speaker_signal(&signal, at.0);
+                    if !renamed.is_empty() {
+                        self.emit(SupervisorEvent::LiveTranscript(acta_core::api::LiveTranscript {
+                            session_id: session.meeting_id,
+                            segments: renamed,
+                        }));
                     }
                 }
             }
@@ -451,6 +504,14 @@ impl Actor {
                 }
             }
             Request::Reprocess(id, steps) => self.queue.enqueue(id, steps),
+            Request::CancelProcessing(id, reply) => {
+                // Fuera del bucle: la cola puede tardar unos segundos en parar.
+                let queue = self.queue.clone();
+                tokio::spawn(async move {
+                    queue.cancel(id).await;
+                    let _ = reply.send(());
+                });
+            }
             Request::CaptureManual(reply) => {
                 let r = if self.rec.as_ref().is_some_and(|r| r.screen_on) {
                     let at = self.now();
@@ -689,12 +750,20 @@ impl Actor {
 
     async fn on_screen(&mut self, event: ScreenEvent) {
         match &event {
-            ScreenEvent::ShareStarted { .. } | ScreenEvent::ShareEnded { .. } => {
+            ScreenEvent::ShareStarted { source, .. } => {
                 let Some(rec) = self.rec.as_mut() else { return };
-                rec.screen_sharing = matches!(event, ScreenEvent::ShareStarted { .. });
-                if rec.screen_sharing {
-                    rec.gate.reset();
+                rec.screen_sharing = true;
+                rec.share_source = *source;
+                // No se resetea la puerta: la memoria de firmas es de toda la reunión.
+                let path = self.ports.layout.live_screen_path(rec.meeting_id);
+                if let Err(e) = append_jsonl(&path, &event) {
+                    tracing::warn!("no se pudo guardar el estado de pantalla compartida: {e}");
                 }
+                self.emit_snapshot();
+            }
+            ScreenEvent::ShareEnded { .. } => {
+                let Some(rec) = self.rec.as_mut() else { return };
+                rec.screen_sharing = false;
                 let path = self.ports.layout.live_screen_path(rec.meeting_id);
                 if let Err(e) = append_jsonl(&path, &event) {
                     tracing::warn!("no se pudo guardar el estado de pantalla compartida: {e}");
@@ -722,7 +791,14 @@ impl Actor {
     /// Renombra la captura a tiempo media, la guarda y la anuncia.
     async fn save_frame(&mut self, frame: CapturedFrame) -> Option<Capture> {
         let rec = self.rec.as_mut()?;
-        if !rec.gate.admit(frame.reason, frame.at, &frame.phash, frame.thumb.as_deref(), rec.screen_sharing) {
+        let sharing = if !rec.screen_sharing {
+            Sharing::No
+        } else if rec.share_source == ShareSource::Ax {
+            Sharing::Confirmed
+        } else {
+            Sharing::Unconfirmed
+        };
+        if !rec.gate.admit(frame.reason, frame.at, &frame.phash, frame.thumb.as_deref(), sharing) {
             let _ = std::fs::remove_file(&frame.path);
             return None;
         }
@@ -921,6 +997,7 @@ impl Actor {
             clipboard_on: false,
             live_on: false,
             screen_sharing: false,
+            share_source: ShareSource::Ax,
             capture_count: 0,
             gate: CaptureGate::new(self.settings.screen.phash_threshold),
             rearm: RearmState::default(),
@@ -998,7 +1075,7 @@ impl Actor {
                 Err(e) => tracing::warn!("sin importar recortes del portapapeles: {e}"),
             }
         }
-        if let (Some(session), Some(asr)) = (live_session, self.ports.live_asr.clone()) {
+        if let (Some(session), Some(asr)) = (live_session.clone(), self.ports.live_asr.clone()) {
             let lang = acta_core::settings::language::asr_hint(&s.transcription.language);
             let tx = self.tx.clone();
             let on_update = move |u: crate::live::LiveUpdate| {
@@ -1020,6 +1097,30 @@ impl Actor {
                 }
                 Err(e) => tracing::warn!("sin previsualización en vivo: {e}"),
             }
+        }
+        // Diarización en vivo (tarea aparte; abort al parar). No bloquea ASR.
+        if s.transcription.diarization
+            && let (Some(session), Some(diarizer)) = (live_session, self.ports.live_diarizer.clone())
+        {
+            let min = s.transcription.voiceprint_min_similarity_pct as f32 / 100.0;
+            let cfg = crate::live::diarize::LiveDiarizeConfig {
+                min_similarity: min,
+                ..crate::live::diarize::LiveDiarizeConfig::default()
+            };
+            let tx = self.tx.clone();
+            let on_update = move |u: crate::live::LiveUpdate| {
+                let _ = tx.send(Msg::LiveTranscript { gen_id, transcript: u.transcript });
+            };
+            let task = crate::live::diarize::run(
+                session,
+                diarizer,
+                self.ports.layout.clone(),
+                cfg,
+                Vec::new(),
+                self.ports.voiceprints.clone(),
+                on_update,
+            );
+            rec.tasks.push(tokio::spawn(task));
         }
         self.rec = Some(rec);
         self.emit(SupervisorEvent::MeetingUpdated(MeetingUpdated {

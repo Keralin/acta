@@ -55,6 +55,8 @@ export const COMMANDS = {
   openSystemSettings: "open_system_settings",
   healthGet: "health_get",
   appInfo: "app_info",
+  updateStatus: "update_status",
+  updateCheck: "update_check",
   overlaySetExpanded: "overlay_set_expanded",
   mainWindowShow: "main_window_show",
   launchAtLoginGet: "launch_at_login_get",
@@ -108,6 +110,7 @@ export const EVENTS = {
   liveTranscript: "live:transcript",
   liveAnswer: "live:answer",
   permissionsChanged: "permissions:changed",
+  updateAvailable: "update:available",
 } as const;
 
 /** Payload de cada evento. */
@@ -126,6 +129,7 @@ export interface EventPayloads {
   "live:transcript": T.LiveTranscript;
   "live:answer": T.LiveAnswer;
   "permissions:changed": T.PermissionChanged;
+  "update:available": T.UpdateAvailable;
 }
 
 export type EventName = keyof EventPayloads;
@@ -220,7 +224,7 @@ export interface ActaApi {
   llmCliDetect(): Promise<T.CliDetection>;
   /** Modelos de texto de un servidor compatible con OpenAI. Con `providerId`, usa su clave del Llavero. */
   llmListModels(baseUrl: string, providerId?: T.ProviderId | null): Promise<string[]>;
-  /** Modelos de un CLI (`claudeCli` / `codexCli` / `cursorCli`). */
+  /** Modelos de un CLI (`claudeCli` / `codexCli` / `cursorCli` / `opencodeCli`). */
   llmListCliModels(kind: T.ProviderKind["type"], binaryPath: string, extraEnv: Record<string, string>): Promise<string[]>;
   /** Ollama y LM Studio en sus puertos por defecto. Que no estén no es un error. */
   llmDetectLocal(): Promise<T.LocalDetection>;
@@ -250,6 +254,10 @@ export interface ActaApi {
   launchAtLoginSet(enabled: boolean): Promise<boolean>;
   healthGet(): Promise<T.HealthWarning[]>;
   appInfo(): Promise<T.AppInfo>;
+  /** Último resultado de la consulta de versión (no vuelve a preguntar a GitHub). */
+  updateStatus(): Promise<T.UpdateStatus>;
+  /** Pregunta ahora a GitHub si hay una versión nueva. */
+  updateCheck(): Promise<T.UpdateStatus>;
   /** Nombre de la cuenta e idiomas de macOS, para proponerlos en la bienvenida. */
   systemProfile(): Promise<T.SystemProfile>;
   /** Apps instaladas (/Applications, ~/Applications) y en marcha, con icono. Ordenadas por nombre. */

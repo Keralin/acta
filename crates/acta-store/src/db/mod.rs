@@ -19,6 +19,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0005_error_provider.sql"),
     include_str!("../../migrations/0006_title_source.sql"),
     include_str!("../../migrations/0007_user_note.sql"),
+    include_str!("../../migrations/0008_speaker_name_hints.sql"),
 ];
 
 /// Dimensión de los vectores en el esquema actual (multilingual-e5-small).

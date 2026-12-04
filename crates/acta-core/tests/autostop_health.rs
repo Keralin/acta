@@ -431,6 +431,19 @@ fn a_missing_permission_says_which_one_and_screen_recording_does_not_alarm_about
     assert!(w[0].message.contains("Micrófono"), "{}", w[0].message);
 }
 
+/// Sin Accesibilidad no hay nombres de Teams: el aviso lo dice claro y no
+/// para la grabación (el audio sigue).
+#[test]
+fn accessibility_missing_says_acta_cannot_see_teams_names() {
+    let mut m = monitor();
+    m.on_permission_missing(PermissionKind::Accessibility, T0);
+    let w = m.tick(T0.plus_ms(10), None);
+    let msg = &w.iter().find(|w| matches!(w.issue, HealthIssue::PermissionMissing { .. })).expect("aviso").message;
+    assert!(msg.contains("acta no puede ver los nombres de Teams: falta Accesibilidad"), "{msg}");
+    assert!(msg.to_lowercase().contains("audio se graba bien"), "{msg}");
+    assert!(msg.contains("quita acta"), "{msg}");
+}
+
 /// Real (19-nov-2026): el aviso de pantalla era de un solo disparo y nunca se
 /// limpiaba; la pastilla lo enseñaba toda la reunión aunque el permiso
 /// funcionara después. Ahora dura mientras falte y se limpia al concederse.

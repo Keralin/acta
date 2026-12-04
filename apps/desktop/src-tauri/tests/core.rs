@@ -237,6 +237,28 @@ async fn trimming_a_meeting_drops_everything_after_the_cut_and_reprocesses_it() 
     assert!(matches!(r.core.meeting_trim(MeetingId::from_u128(999), MediaMs(1)).await, Err(PortError::NotFound(_))));
 }
 
+#[tokio::test]
+async fn while_a_meeting_is_being_trimmed_it_cannot_be_trimmed_reprocessed_or_deleted() {
+    use acta_core::processing::ReprocessRequest;
+    let r = rig().await;
+    let id = meeting(&r.core, 4).await;
+    let ready = MeetingPatch { status: Some(MeetingStatus::Ready), duration: Some(MediaMs(3_000)), ..MeetingPatch::default() };
+    r.core.store.patch_meeting(id, ready).await.unwrap();
+    // Otro recorte de la misma reunión a medias.
+    r.core.trimming.lock().unwrap().insert(id);
+
+    let trim = r.core.meeting_trim(id, MediaMs(1_500)).await;
+    let reprocess = r.core.meeting_reprocess(ReprocessRequest { meeting_id: id, steps: vec![], llm: None }).await;
+
+    assert!(matches!(trim, Err(PortError::InvalidInput(_))), "{trim:?}");
+    assert!(matches!(reprocess, Err(PortError::InvalidInput(_))), "{reprocess:?}");
+    let delete = r.core.meeting_delete(id).await;
+    assert!(matches!(delete, Err(PortError::InvalidInput(_))), "{delete:?}");
+    assert!(r.core.store.get_meeting(id).await.unwrap().is_some(), "sigue ahí");
+    r.core.trimming.lock().unwrap().remove(&id);
+    assert!(r.core.meeting_reprocess(ReprocessRequest { meeting_id: id, steps: vec![], llm: None }).await.is_ok());
+}
+
 #[test]
 fn the_trim_command_is_in_the_contract() {
     assert_eq!(acta_core::api::command_names::MEETING_TRIM, "meeting_trim");
@@ -439,6 +461,7 @@ async fn a_denied_permission_fails_fast_and_granted_ones_never_prompt() {
 fn provider_ui_commands_are_in_the_contract() {
     use acta_core::api::command_names as c;
     assert_eq!(c::LLM_LIST_MODELS, "llm_list_models");
+    assert_eq!(c::LLM_LIST_CLI_MODELS, "llm_list_cli_models");
     assert_eq!(c::LLM_DETECT_LOCAL, "llm_detect_local");
     assert_eq!(c::OPEN_EXTERNAL_URL, "open_external_url");
 }
@@ -552,7 +575,7 @@ async fn searching_marks_the_meetings_it_finds_as_used() {
         .store
         .save_transcript(Transcript {
             meeting_id: id,
-            speakers: vec![Speaker { id: sp, meeting_id: id, label: "Yo".into(), display_name: None, is_me: true, track: Track::Mic, diarization_label: None, name_source: NameSource::Me, confirmed: false, voiceprint_id: None }],
+            speakers: vec![Speaker { id: sp, meeting_id: id, label: "Yo".into(), display_name: None, is_me: true, track: Track::Mic, diarization_label: None, name_source: NameSource::Me, confirmed: false, voiceprint_id: None, name_evidence: None, name_suggestions: vec![] }],
             utterances: vec![Utterance { idx: 0, speaker_id: sp, track: Track::Mic, start: MediaMs(0), end: MediaMs(900), text: "revisamos el presupuesto".into(), confidence: None }],
         })
         .await
@@ -726,4 +749,12 @@ fn local_model_commands_and_event_are_in_the_contract() {
         ["local_llm_status", "local_llm_download", "local_llm_cancel", "local_llm_delete", "local_llm_test"]
     );
     assert_eq!(e::LOCAL_LLM_DOWNLOAD, "localmodel:download");
+}
+
+#[test]
+fn update_commands_and_event_are_in_the_contract() {
+    use acta_core::api::{command_names as c, event_names as e};
+    assert_eq!(c::UPDATE_STATUS, "update_status");
+    assert_eq!(c::UPDATE_CHECK, "update_check");
+    assert_eq!(e::UPDATE_AVAILABLE, "update:available");
 }

@@ -30,7 +30,8 @@ use acta_core::recording::{AudioSource, HealthWarning, Levels, SessionEvent};
 use acta_core::screen::{Capture, CapturedFrame, ClipboardImporter, ScreenCaptureRequest, ScreenCapturer, ScreenEvent};
 use acta_core::settings::Settings;
 use acta_core::time::{Clock, UnixMs};
-use acta_core::transcription::{LiveTranscriber, LivePartial, Transcriber};
+use acta_core::library::VoiceprintStore;
+use acta_core::transcription::{Diarizer, LiveTranscriber, LivePartial, Transcriber};
 use acta_core::{EventStream, PortError, PortResult};
 use std::path::Path;
 use std::sync::Arc;
@@ -81,6 +82,10 @@ pub struct SupervisorPorts {
     /// ASR para la transcripción en vivo por ventanas (`crate::live`). Si
     /// está, sustituye a `live` (no se transcribe dos veces).
     pub live_asr: Option<Arc<dyn Transcriber>>,
+    /// Diarizador para etiquetar hablantes de system en vivo (tarea aparte).
+    pub live_diarizer: Option<Arc<dyn Diarizer>>,
+    /// Huellas para nombrar en vivo (mismos umbrales que el procesado final).
+    pub voiceprints: Option<Arc<dyn VoiceprintStore>>,
     pub live_sessions: LiveSessions,
     pub moments: Arc<dyn ImportantMomentDetector>,
     pub store: Arc<dyn MeetingStore>,
@@ -111,6 +116,9 @@ pub(crate) enum Request {
     Health(oneshot::Sender<Vec<HealthWarning>>),
     UpdateSettings(Box<Settings>),
     Reprocess(MeetingId, Vec<ProcessingStep>),
+    /// Corta el procesado de una reunión (pendiente o activo) y avisa al
+    /// terminar. Es lo que espera el borrado antes de quitar fila y carpeta.
+    CancelProcessing(MeetingId, oneshot::Sender<()>),
     CaptureManual(oneshot::Sender<PortResult<Option<Capture>>>),
     Shutdown(oneshot::Sender<()>),
 }
@@ -194,6 +202,11 @@ impl SupervisorHandle {
     /// Captura manual de la pantalla compartida (si la captura está activa).
     pub async fn capture_manual(&self) -> PortResult<Option<Capture>> {
         self.ask(Request::CaptureManual).await?
+    }
+
+    /// Corta el procesado de una reunión y espera (con tope) a que pare.
+    pub async fn cancel_processing(&self, meeting_id: MeetingId) -> PortResult<()> {
+        self.ask(|reply| Request::CancelProcessing(meeting_id, reply)).await
     }
 
     /// Para la grabación en curso (`AppQuit`) y el detector. Idempotente.

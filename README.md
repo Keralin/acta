@@ -61,6 +61,7 @@ Muchas herramientas de actas de reunión mandan el audio a la nube de otra empre
 | Transcripción y separación de hablantes | **No.** Se hacen en local. |
 | Texto de la transcripción (para redactar el acta y el chat) | **Depende del proveedor.** Con un modelo local (modelo integrado, Ollama, LM Studio) no sale. Con Anthropic, OpenAI, OpenRouter u otro servicio en la nube, el texto se envía a ese servicio. |
 | Descarga de modelos | Sí, la primera vez (modelos de voz, de búsqueda y el modelo local integrado, si lo usas). Después, la transcripción funciona sin conexión. |
+| Consulta de versión nueva | Solo el número de versión publica de GitHub (`/releases/latest`), una vez al día. No envía nada de tus reuniones; GitHub ve tu IP y la versión de acta. Se apaga en Acerca de → «Avisarme cuando haya una versión nueva». |
 
 ## Instalación
 
@@ -83,6 +84,17 @@ acta no está firmada ni notarizada, porque el proyecto no tiene cuenta de Apple
 
 - Ajustes del Sistema › Privacidad y seguridad › **Abrir igualmente**, o
 - en terminal: `xattr -dr com.apple.quarantine /Applications/acta.app`
+
+### Después de actualizar: permisos
+
+acta no va firmada, así que para macOS cada versión nueva es otra app y olvida los permisos. Tras actualizar:
+
+1. Abre Ajustes del Sistema › Privacidad y seguridad › **Accesibilidad**.
+2. Selecciona acta, quítala con **−** y vuelve a añadirla con **+**. Desactivarla y activarla no basta.
+3. Haz lo mismo en **Grabación de pantalla**, si usas las capturas.
+4. Cierra acta y ábrela otra vez. Si pide micrófono o audio del sistema, acéptalo.
+
+Tus reuniones y ajustes no se tocan.
 
 ### Compilar desde el código
 
@@ -117,7 +129,7 @@ Detalle del script, permisos y por qué no se firma: [docs/03-instalacion.md](do
 3. **Elige quién redacta el acta** en Ajustes › Proveedores:
    - modelo local integrado, [Ollama](https://ollama.com) o [LM Studio](https://lmstudio.ai), para no enviar nada fuera;
    - [Anthropic](https://www.anthropic.com), [OpenAI](https://openai.com), [OpenRouter](https://openrouter.ai) o cualquier servidor compatible con la API de OpenAI, con tu clave;
-   - el CLI de Claude Code, Codex o Cursor que ya tengas instalado. acta lo ejecuta tal cual, sin tocar sus credenciales: comprueba que los términos de tu proveedor permiten ese uso.
+   - el CLI de Claude Code, Codex, Cursor u OpenCode que ya tengas instalado. acta lo ejecuta tal cual, sin tocar sus credenciales: comprueba que los términos de tu proveedor permiten ese uso.
 
 ## Cómo está hecho
 
@@ -153,7 +165,9 @@ Lanza los guards, `cargo check`, clippy, los tests de Rust, `swift build`, `tsc`
 
 ## Estado
 
-Versión **0.1.0**, en desarrollo. Solo macOS por ahora; Windows está previsto más adelante.
+Versión **0.1.0**, en desarrollo. La versión distribuida es para macOS. El audio en Windows está en fase experimental.
+
+En Windows, la grabación manual usa el micrófono y captura todo lo que suena por la salida predeterminada en otra pista. Con un PID se captura ese proceso y sus hijos. Con varios PID se captura la mezcla completa de la salida predeterminada y queda registrado en el log. La detección de reuniones, la transcripción, la separación de voces, las capturas de pantalla, la gestión de permisos, los nombres automáticos y el instalador siguen pendientes. Para probarlo en desarrollo, coloca `acta-win.exe` junto a la app o indica su ruta con `ACTA_WIN_SIDECAR`. La grabación necesita verificarse en Windows con dispositivos de audio reales.
 
 ## Licencia
 

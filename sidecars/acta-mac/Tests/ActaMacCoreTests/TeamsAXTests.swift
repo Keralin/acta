@@ -82,3 +82,27 @@ private let chatWindow = AXNode(role: "AXWindow", title: "Chat | Microsoft Teams
     let data = try JSONEncoder().encode(meetingWindow)
     #expect(try JSONDecoder().decode(AXNode.self, from: data) == meetingWindow)
 }
+
+@Test func `speakers watch diag logs counts without person names`() {
+    let r = TeamsAX.read(windows: [meetingWindow])
+    let diag = SpeakersWatchDiag(
+        accessibility: true,
+        windows: 1,
+        nodes: SpeakersWatchDiag.nodeCount([meetingWindow]),
+        isMeeting: r.isMeeting,
+        rosterRows: r.roster.count,
+        sawActive: !r.activeSpeakers.isEmpty
+    )
+    let msg = diag.logMessage
+    #expect(msg.contains("accesibilidad=sí"))
+    #expect(msg.contains("reunión=sí"))
+    #expect(msg.contains("roster=3"))
+    #expect(msg.contains("activo=sí"))
+    #expect(!msg.contains("Ana"))
+    #expect(!msg.contains("Luis"))
+    #expect(!msg.contains("Edu"))
+    let denied = SpeakersWatchDiag(accessibility: false, windows: 0, nodes: 0, isMeeting: false, rosterRows: 0, sawActive: false)
+    #expect(denied.shouldLog(after: nil))
+    #expect(!denied.shouldLog(after: denied))
+    #expect(diag.shouldLog(after: denied), "de no accesibilidad a sí se vuelve a registrar")
+}

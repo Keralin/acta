@@ -182,6 +182,8 @@ pub fn speaker(n: u128, is_me: bool, name: Option<&str>) -> Speaker {
         name_source: NameSource::Generic,
         confirmed: false,
         voiceprint_id: None,
+        name_evidence: None,
+        name_suggestions: vec![],
     }
 }
 

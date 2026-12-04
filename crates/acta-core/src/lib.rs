@@ -31,6 +31,7 @@ pub mod screen;
 pub mod settings;
 pub mod time;
 pub mod transcription;
+pub mod updates;
 
 /// Stream "boxed" usado por todos los puertos que emiten eventos.
 pub type EventStream<T> = futures::stream::BoxStream<'static, T>;

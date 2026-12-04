@@ -170,6 +170,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(not(unix), ignore = "el binario falso es un script #!/bin/sh")]
     async fn pipes_system_schema_and_prompt_and_reads_result() {
         let dir = tempfile::tempdir().expect("dir");
         let bin = fake_script(
@@ -201,6 +202,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"{\"a\": 5}
     }
 
     #[tokio::test]
+    #[cfg_attr(not(unix), ignore = "el binario falso es un script #!/bin/sh")]
     async fn failure_and_missing_binary_are_clear() {
         let dir = tempfile::tempdir().expect("dir");
         let bin = fake_script(dir.path(), "cursor-agent", "cat > /dev/null\necho 'Cannot use this model: x.' >&2\nexit 1\n");
@@ -217,6 +219,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"{\"a\": 5}
     }
 
     #[tokio::test]
+    #[cfg_attr(not(unix), ignore = "el binario falso es un script #!/bin/sh")]
     async fn list_models_runs_the_models_subcommand() {
         let dir = tempfile::tempdir().expect("dir");
         let bin = fake_script(dir.path(), "cursor-agent", "[ \"$1\" = models ] || exit 2\necho 'auto - Auto (default)'\n");

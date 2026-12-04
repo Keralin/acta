@@ -72,12 +72,52 @@ pub struct CapturedFrame {
     pub thumb: Option<String>,
 }
 
+/// Origen de `screen.share_state` (sidecar). Sin Accesibilidad el fallback
+/// por frames puede ser la cuadrícula de caras, no una diapositiva.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum ShareSource {
+    /// Accesibilidad vio al presentador o el contenido compartido.
+    #[default]
+    #[serde(rename = "ax")]
+    Ax,
+    /// Solo heurística de frames (sin AX fiable).
+    #[serde(rename = "frame")]
+    Frame,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ScreenEvent {
-    ShareStarted { presenter: Option<String>, at: UnixMs },
+    ShareStarted {
+        presenter: Option<String>,
+        at: UnixMs,
+        /// Ausente en `live/screen.jsonl` viejos → se asume `ax`.
+        #[serde(default)]
+        source: ShareSource,
+    },
     ShareEnded { at: UnixMs },
     FrameSaved { frame: CapturedFrame },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn share_started_without_source_defaults_to_ax() {
+        let ev: ScreenEvent = serde_json::from_str(
+            r#"{"kind":"shareStarted","presenter":"Ana","at":123}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ev,
+            ScreenEvent::ShareStarted {
+                presenter: Some("Ana".into()),
+                at: UnixMs(123),
+                source: ShareSource::Ax,
+            }
+        );
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
