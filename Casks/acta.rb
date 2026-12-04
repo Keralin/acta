@@ -1,6 +1,6 @@
 cask "acta" do
-  version "0.1.3"
-  sha256 "6c7a6ee0647da2ba5c2f71d2fe319c39d475a8d292312767ac9917e2d0a5485f"
+  version "0.1.4"
+  sha256 "85540ff5d250f30a831f344e93ed8c87484ffcb49f1f72b4abc454dc94191d32"
 
   url "https://github.com/edunavajas/acta/releases/download/v#{version}/acta-#{version}-macos-arm64.zip"
   name "acta"

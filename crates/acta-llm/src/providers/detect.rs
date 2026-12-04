@@ -36,7 +36,15 @@ pub async fn detect_cli(shell: &Path, name: &str) -> PortResult<Option<DetectedC
 /// lo que ejecuta el usuario en su terminal, así que manda aunque el binario
 /// también esté en el PATH. Si falla, un shell de login (`-lc`).
 /// `$HOME`, `${HOME}` y `~` se expanden con `home`.
+/// En Windows no hay shell de login: se pregunta a `where.exe`.
 pub async fn detect_cli_any(shell: &Path, name: &str, home: &Path) -> PortResult<Option<DetectedCli>> {
+    if cfg!(windows) {
+        let mut cmd = Command::new("where.exe");
+        cmd.arg(name);
+        let out = run_supervised(cmd, None, LOGIN_SHELL_TIMEOUT).await?;
+        // Sale con 1 si no está instalado.
+        return Ok(parse_where(&String::from_utf8_lossy(&out.stdout)));
+    }
     // Primero `command -v` (alias con env). Solo si responde algo que no es una
     // ruta (p. ej. función de shell `opencode()`), se prueba `whence -p` en el
     // mismo shell interactivo: así no se arranca otro zsh para todo el mundo.
@@ -72,6 +80,19 @@ pub async fn detect_cli_any(shell: &Path, name: &str, home: &Path) -> PortResult
         }
     }
     Ok(None)
+}
+
+/// Salida de `where.exe`: una ruta por línea, en el orden del PATH. npm deja al
+/// lado un script de sh sin extensión que Windows no puede ejecutar.
+fn parse_where(output: &str) -> Option<DetectedCli> {
+    output
+        .lines()
+        .map(str::trim)
+        .find(|l| {
+            let l = l.to_ascii_lowercase();
+            l.ends_with(".exe") || l.ends_with(".cmd")
+        })
+        .map(|l| DetectedCli { path: PathBuf::from(l), env: BTreeMap::new() })
 }
 
 /// Expande `$HOME`, `${HOME}` y un `~` inicial en la ruta y en las variables.
@@ -178,6 +199,26 @@ fn shell_words(s: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::testutil::fake_script;
+
+    #[test]
+    fn where_skips_the_npm_sh_script() {
+        let out = "C:\\Users\\e\\AppData\\Roaming\\npm\\claude\r\nC:\\Users\\e\\AppData\\Roaming\\npm\\claude.cmd\r\n";
+        let d = parse_where(out).expect("cli");
+        assert_eq!(d.path, PathBuf::from("C:\\Users\\e\\AppData\\Roaming\\npm\\claude.cmd"));
+        assert_eq!(parse_where("C:\\bin\\codex.EXE\r\n").expect("cli").path, PathBuf::from("C:\\bin\\codex.EXE"));
+        assert!(parse_where("INFO: Could not find files for the given pattern(s).\r\n").is_none());
+        assert!(parse_where("").is_none());
+    }
+
+    /// `where` existe siempre en Windows: se encuentra a sí mismo.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_uses_where_instead_of_a_login_shell() {
+        let shell = Path::new("/bin/zsh");
+        let d = detect_cli_any(shell, "where", Path::new("C:/")).await.expect("ok").expect("found");
+        assert!(d.path.to_string_lossy().to_ascii_lowercase().ends_with("where.exe"));
+        assert!(detect_cli_any(shell, "no-existe-acta", Path::new("C:/")).await.expect("ok").is_none());
+    }
 
     #[test]
     fn plain_path() {
