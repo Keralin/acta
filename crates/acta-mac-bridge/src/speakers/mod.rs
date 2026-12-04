@@ -1,9 +1,10 @@
 //! `SpeakerNameSource` sobre el sidecar: `speakers.watch` + eventos
 //! `speakers.roster` / `speakers.active` (AX sobre Teams). Si AX falla, el
-//! sidecar simplemente no emite nada: el stream queda vacío, sin error.
+//! sidecar no emite roster; a los 30 s avisa con `permissions.changed` y aquí
+//! se traduce a `SpeakerSignal::AccessibilityMissing` (aviso de salud).
 
 use crate::client::{SidecarClient, SidecarMessage};
-use crate::protocol::{Command, Event, SpeakersWatchArgs};
+use crate::protocol::{Command, Event, PermissionName, PermissionStatusName, SpeakersWatchArgs};
 use crate::task::{Slot, spawn_stream};
 use acta_core::detection::{MeetingApp, Participant, SpeakerNameSource, SpeakerSignal};
 use acta_core::time::UnixMs;
@@ -40,6 +41,12 @@ fn map(event: Event, pid: i32, at: UnixMs) -> Option<SpeakerSignal> {
             at,
         }),
         Event::SpeakersActive(a) if a.pid == pid => Some(SpeakerSignal::Active { names: a.names, at }),
+        // Comprobación del sidecar (no la de acta.app): tras 30 s sin AX.
+        Event::PermissionsChanged(p)
+            if p.kind == PermissionName::Accessibility && p.status != PermissionStatusName::Granted =>
+        {
+            Some(SpeakerSignal::AccessibilityMissing { at })
+        }
         _ => None,
     }
 }
@@ -83,5 +90,40 @@ impl SpeakerNameSource for MacSpeakerNames {
     async fn unwatch(&self) -> PortResult<()> {
         self.task.cancel();
         self.client.call(Command::SpeakersUnwatch, None).await.map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{PermissionsChangedEvent, SpeakersActiveEvent};
+
+    #[test]
+    fn accessibility_denied_from_sidecar_becomes_a_health_signal() {
+        let at = UnixMs(9);
+        let sig = map(
+            Event::PermissionsChanged(PermissionsChangedEvent {
+                kind: PermissionName::Accessibility,
+                status: PermissionStatusName::Denied,
+            }),
+            1,
+            at,
+        );
+        assert_eq!(sig, Some(SpeakerSignal::AccessibilityMissing { at }));
+        assert!(map(
+            Event::PermissionsChanged(PermissionsChangedEvent {
+                kind: PermissionName::Accessibility,
+                status: PermissionStatusName::Granted,
+            }),
+            1,
+            at,
+        )
+        .is_none());
+        assert!(map(
+            Event::SpeakersActive(SpeakersActiveEvent { pid: 2, names: vec!["Ana".into()] }),
+            1,
+            at,
+        )
+        .is_none());
     }
 }

@@ -75,6 +75,13 @@ describe("mock api", () => {
     await expect(api.llmListModels("http://127.0.0.1:9/v1")).rejects.toMatchObject({ code: "unavailable" });
   });
 
+  it("lists OpenCode models via llm_list_cli_models", async () => {
+    const { api } = createMockApi();
+    expect(COMMANDS.llmListCliModels).toBe("llm_list_cli_models");
+    expect(await api.llmListCliModels("opencodeCli", "/x/opencode", {})).toEqual(["github-copilot/gemini-4-neon", "opencode/gpt-5-nano"]);
+  });
+
+
   it("remembers the links it was asked to open in the browser", async () => {
     const { api, controls } = createMockApi();
     await api.openExternalUrl("https://cloud.nan.builders/r/YZ524NPK");
@@ -93,6 +100,26 @@ describe("contract names", () => {
   it("uses snake_case commands and namespaced events like acta-core", () => {
     for (const name of Object.values(COMMANDS)) expect(name).toMatch(/^[a-z]+(_[a-z]+)*$/);
     for (const name of Object.values(EVENTS)) expect(name).toMatch(/^[a-z]+:[a-z-]+$/);
+  });
+
+  it("exposes update_status, update_check and update:available", () => {
+    expect(COMMANDS.updateStatus).toBe("update_status");
+    expect(COMMANDS.updateCheck).toBe("update_check");
+    expect(EVENTS.updateAvailable).toBe("update:available");
+  });
+});
+
+describe("update check (mock)", () => {
+  it("reports a newer version and remembers Más tarde in settings", async () => {
+    const { api, controls } = createMockApi();
+    expect((await api.settingsGet()).updates.check).toBe(true);
+    const status = await api.updateCheck();
+    expect(status.kind).toBe("available");
+    expect(status.available?.version).toBe("0.1.4");
+    const s = await api.settingsGet();
+    await api.settingsUpdate({ ...s, updates: { ...s.updates, dismissedVersion: "0.1.4" } });
+    expect(controls.state.settings.updates.dismissedVersion).toBe("0.1.4");
+    expect((await api.updateCheck()).kind).toBe("upToDate");
   });
 });
 

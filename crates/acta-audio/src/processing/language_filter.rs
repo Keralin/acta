@@ -17,6 +17,10 @@ pub const FILLER_LOW_ENERGY_DB: f32 = -40.0;
 /// Muletillas cortas típicas del ASR cuando oye ruido o bleed.
 const SHORT_FILLERS: &[&str] = &["yeah", "yes", "yep", "yup", "uh", "um", "mm", "hmm", "mhm", "okay", "ok"];
 
+/// Las que en una reunión que no es en inglés son casi siempre un «ya» o un «eh» mal
+/// oído: en vivo no se muestran, tengan el volumen que tengan.
+const NEVER_LIVE: &[&str] = &["yeah", "yep", "yup", "uh", "um", "mm", "hmm", "mhm"];
+
 /// Palabras funcionales casi solo del inglés (no aparecen en castellano normal).
 const EN_FUNCTION: &[&str] = &[
     "the", "is", "are", "was", "were", "this", "that", "these", "those", "with", "from", "have", "has", "had", "will",
@@ -156,6 +160,7 @@ pub fn is_low_energy(db: Option<f32>) -> bool {
 }
 
 /// Plan por segmento. `mic_envelope` solo hace falta para tirar muletillas en mic.
+/// En system, las muletillas cortas se redecodifican con vecinos (nunca se tiran).
 pub fn plan(segments: &[AsrSegment], track: Track, mic_envelope: Option<&Envelope>) -> Vec<Action> {
     segments
         .iter()
@@ -164,6 +169,7 @@ pub fn plan(segments: &[AsrSegment], track: Track, mic_envelope: Option<&Envelop
             Verdict::ShortFiller if track == Track::Mic && is_low_energy(mic_db(mic_envelope, s.start_ms, s.end_ms)) => {
                 Action::Drop
             }
+            Verdict::ShortFiller if track == Track::System => Action::Redecode,
             Verdict::ShortFiller => Action::Keep,
             Verdict::ForeignLooking => Action::Redecode,
         })
@@ -208,12 +214,17 @@ pub fn text_within(decoded: &[AsrSegment], start_ms: u64, end_ms: u64) -> Option
     (!out.is_empty()).then(|| out.join(" "))
 }
 
-/// Filtra el vivo del mic, con dBFS del tramo: muletillas y frases inglesas casi sin
-/// volumen no se muestran (el procesado final vuelve a decodificar la pista entera).
-pub fn filter_live_mic_fillers(segments: Vec<AsrSegment>, segment_dbfs: impl Fn(&AsrSegment) -> Option<f32>) -> Vec<AsrSegment> {
+/// Filtra el vivo (mic o system), con dBFS del tramo: muletillas y frases
+/// inglesas casi sin volumen no se muestran (el procesado final vuelve a
+/// decodificar la pista entera; en system las muletillas van a Redecode).
+pub fn filter_live_fillers(segments: Vec<AsrSegment>, segment_dbfs: impl Fn(&AsrSegment) -> Option<f32>) -> Vec<AsrSegment> {
     segments
         .into_iter()
         .filter(|s| {
+            let toks = tokens(&s.text);
+            if !toks.is_empty() && toks.len() <= 2 && toks.iter().all(|t| NEVER_LIVE.contains(&t.as_str())) {
+                return false;
+            }
             classify(&s.text) == Verdict::Keep || !is_low_energy(segment_dbfs(s))
         })
         .collect()
@@ -291,8 +302,17 @@ mod tests {
         assert!(drop_fillers(yeah.clone(), Track::Mic, Some(&low.mic)).is_empty());
         assert_eq!(plan(&okay, Track::Mic, Some(&normal.mic)), vec![Action::Keep]);
         assert_eq!(drop_fillers(okay.clone(), Track::Mic, Some(&normal.mic)), okay);
-        // En system no se tiran muletillas.
-        assert_eq!(plan(&yeah, Track::System, Some(&low.mic)), vec![Action::Keep]);
+        // En system: muletilla → Redecode (nunca Drop), aunque haya poca energía.
+        assert_eq!(plan(&yeah, Track::System, Some(&low.system)), vec![Action::Redecode]);
+        assert_eq!(drop_fillers(yeah.clone(), Track::System, Some(&low.system)), yeah);
+        assert_eq!(plan(&okay, Track::System, Some(&normal.system)), vec![Action::Redecode]);
+    }
+
+    #[test]
+    fn system_short_filler_is_redecode_never_drop() {
+        let yeah = vec![seg(0, 400, "Uh")];
+        assert_eq!(plan(&yeah, Track::System, None), vec![Action::Redecode]);
+        assert_eq!(drop_fillers(yeah.clone(), Track::System, None), yeah);
     }
 
     #[test]
@@ -330,7 +350,7 @@ mod tests {
     #[test]
     fn live_filter_drops_low_energy_fillers() {
         let segs = vec![seg(0, 300, "Yeah."), seg(400, 2_000, "vamos con el presupuesto")];
-        let out = filter_live_mic_fillers(segs, |s| if s.text.starts_with('Y') { Some(-48.0) } else { Some(-20.0) });
+        let out = filter_live_fillers(segs, |s| if s.text.starts_with('Y') { Some(-48.0) } else { Some(-20.0) });
         assert_eq!(out.len(), 1);
         assert!(out[0].text.contains("presupuesto"));
     }
@@ -338,9 +358,23 @@ mod tests {
     #[test]
     fn live_filter_hides_quiet_english_phrases_but_not_loud_ones() {
         let segs = vec![seg(0, 900, "Yeah, that's a bit.")];
-        assert!(filter_live_mic_fillers(segs.clone(), |_| Some(-48.0)).is_empty());
-        assert_eq!(filter_live_mic_fillers(segs.clone(), |_| Some(-20.0)), segs);
-        assert_eq!(filter_live_mic_fillers(segs.clone(), |_| None), segs);
+        assert!(filter_live_fillers(segs.clone(), |_| Some(-48.0)).is_empty());
+        assert_eq!(filter_live_fillers(segs.clone(), |_| Some(-20.0)), segs);
+        assert_eq!(filter_live_fillers(segs.clone(), |_| None), segs);
+    }
+
+    #[test]
+    fn live_filter_hides_a_lone_yeah_even_when_loud_but_not_inside_a_sentence() {
+        let segs = vec![seg(0, 400, "Yeah."), seg(500, 900, "Uh, um"), seg(1_000, 1_400, "Vale, yeah, seguimos")];
+        let out = filter_live_fillers(segs, |_| Some(-15.0));
+        assert_eq!(out.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["Vale, yeah, seguimos"]);
+    }
+
+    #[test]
+    fn live_filter_keeps_okay_with_normal_energy() {
+        let segs = vec![seg(0, 400, "Okay")];
+        assert_eq!(filter_live_fillers(segs.clone(), |_| Some(-25.0)), segs);
+        assert!(filter_live_fillers(segs, |_| Some(-48.0)).is_empty());
     }
 
     #[test]

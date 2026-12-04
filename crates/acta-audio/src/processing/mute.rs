@@ -189,6 +189,7 @@ mod tests {
         let at = |ms: i64, sig: SpeakerSignal| match sig {
             SpeakerSignal::Roster { participants, .. } => SpeakerSignal::Roster { participants, at: UnixMs(1_000_000 + ms) },
             SpeakerSignal::Active { names, .. } => SpeakerSignal::Active { names, at: UnixMs(1_000_000 + ms) },
+            SpeakerSignal::AccessibilityMissing { .. } => SpeakerSignal::AccessibilityMissing { at: UnixMs(1_000_000 + ms) },
         };
         let signals = vec![
             at(10_000, roster(Some(true), None)),

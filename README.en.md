@@ -61,6 +61,7 @@ Many meeting-minutes tools send your audio to some other company's cloud. acta d
 | Transcription and speaker separation | **No.** Both run locally. |
 | Transcript text (to write the minutes and for chat) | **It depends on the provider.** With a local model (built-in model, Ollama, LM Studio) it doesn't leave. With Anthropic, OpenAI, OpenRouter or another cloud service, the text is sent to that service. |
 | Model downloads | Yes, the first time (speech models, search models and the built-in local model, if you use it). After that, transcription works offline. |
+| New-version check | Only GitHub’s public latest release tag (`/releases/latest`), once a day. Nothing from your meetings is sent; GitHub sees your IP and acta’s version. Turn it off in About → “Notify me when there’s a new version”. |
 
 ## Installation
 
@@ -83,6 +84,17 @@ acta is not signed or notarized, because the project has no Apple Developer acco
 
 - System Settings › Privacy & Security › **Open Anyway**, or
 - in a terminal: `xattr -dr com.apple.quarantine /Applications/acta.app`
+
+### After updating: permissions
+
+acta isn't signed, so macOS treats each new version as a different app and forgets its permissions. After updating:
+
+1. Open System Settings › Privacy & Security › **Accessibility**.
+2. Select acta, remove it with **−** and add it back with **+**. Turning it off and on isn't enough.
+3. Do the same in **Screen Recording**, if you use captures.
+4. Quit acta and open it again. If it asks for microphone or system audio, allow it.
+
+Your meetings and settings aren't touched.
 
 ### Build from source
 
@@ -117,7 +129,7 @@ Script details, permissions and why it isn't signed: [docs/03-instalacion.md](do
 3. **Choose who writes the minutes** in Settings › Providers:
    - the built-in local model, [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai), to send nothing out;
    - [Anthropic](https://www.anthropic.com), [OpenAI](https://openai.com), [OpenRouter](https://openrouter.ai) or any OpenAI-API-compatible server, with your key;
-   - the Claude Code, Codex or Cursor CLI you already have installed. acta runs it as is, without touching its credentials: check that your provider's terms allow that use.
+   - the Claude Code, Codex, Cursor or OpenCode CLI you already have installed. acta runs it as is, without touching its credentials: check that your provider's terms allow that use.
 
 ## How it's built
 
@@ -155,7 +167,9 @@ All of these are in Spanish.
 
 ## Status
 
-Version **0.1.0**, under development. macOS only for now; Windows is planned for later.
+Version **0.1.0**, under development. The distributed app is for macOS. Windows audio support is experimental.
+
+On Windows, manual recording captures the microphone and everything played through the default output as two separate tracks. A single PID captures that process and its children. With multiple PIDs, the sidecar logs that it is capturing the full default output mix. Meeting detection, transcription, speaker diarization, screenshots, permission management, automatic names, and an installer are still pending. For development, place `acta-win.exe` next to the app or set its path with `ACTA_WIN_SIDECAR`. Recording still needs to be verified on Windows with real audio devices.
 
 ## License
 

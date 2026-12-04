@@ -114,6 +114,16 @@ pub async fn app_info(state: State<'_, Core>) -> ApiResult<AppInfo> {
     Ok(state.app_info())
 }
 
+#[tauri::command]
+pub async fn update_status(state: State<'_, Core>) -> ApiResult<UpdateStatus> {
+    Ok(state.update_status())
+}
+
+#[tauri::command]
+pub async fn update_check(state: State<'_, Core>) -> ApiResult<UpdateStatus> {
+    state.update_check().await.map_err(ApiError::from)
+}
+
 fn internal(e: impl std::fmt::Display) -> ApiError {
     ApiError { code: ApiErrorCode::Internal, message: e.to_string() }
 }

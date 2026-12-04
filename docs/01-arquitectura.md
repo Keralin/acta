@@ -10,7 +10,7 @@ acta es un grabador de reuniones local para Mac. Está hecho en Rust con arquite
 | Esquema de la base de datos | `crates/acta-store/migrations/*.sql` |
 | Esquemas del LLM | `crates/acta-llm/schemas/*.json`, prompts en `crates/acta-llm/prompts/` |
 
-> Windows llegará DESPUÉS. Los puertos están pensados para que se le pueda añadir un adaptador (ver tabla §2), pero **no se escribe nada de Windows ahora**.
+> Windows tiene soporte de audio experimental. El alcance y la prueba pendiente con hardware se detallan en §2.
 
 ---
 
@@ -26,7 +26,7 @@ acta es un grabador de reuniones local para Mac. Está hecho en Rust con arquite
 | Procesos hijo | `tokio::process` + `kill_on_drop(true)` + `wait()` en **todos** los caminos. Además `#![deny(clippy::zombie_processes)]`, `disallowed-methods` sobre `std::process::Command::spawn` y `scripts/guards.sh`. | Es la lección de Meetily. |
 | Base de datos | **rusqlite 0.37 (bundled)** con FTS5 + sqlite-vec 0.1.x. Migraciones con `PRAGMA user_version`. | Es síncrono y simple (va con `spawn_blocking`). sqlx no aporta nada sin servidor. |
 | Embeddings | fastembed-rs con `intfloat/multilingual-e5-small` (384 dims), detrás del puerto `Embedder` y de la feature `local-embeddings`. | Es multilingüe y ligero. bge-m3 (1024) queda como opción futura con una migración. |
-| LLM | Puerto `LlmProvider` con seis adaptadores: `claude -p`, `codex exec`, `cursor-agent -p`, OpenAI-compatible, Anthropic y el **modelo local integrado** (§15, opcional). **De fábrica no hay ninguno activado**: la bienvenida detecta lo que hay en el Mac y el usuario elige. | Nada personal viaja como valor por defecto. Nunca se tocan las credenciales del CLI. |
+| LLM | Puerto `LlmProvider` con siete adaptadores: `claude -p`, `codex exec`, `cursor-agent -p`, `opencode run`, OpenAI-compatible, Anthropic y el **modelo local integrado** (§15, opcional). **De fábrica no hay ninguno activado**: la bienvenida detecta lo que hay en el Mac y el usuario elige. | Nada personal viaja como valor por defecto. Nunca se tocan las credenciales del CLI. |
 | Procesado | Va en una cola de fondo y **no bloquea** una grabación nueva. | Así se pueden encadenar reuniones seguidas. |
 | Firma | **Ninguna**: `bundle.macOS.signingIdentity: null`, `hardenedRuntime: false`. El sidecar se compila con `swift build --disable-get-task-allow-entitlement`. | No hay certificado de Apple Developer; ver `docs/03-instalacion.md` §3. |
 
@@ -41,7 +41,9 @@ acta/
 │  ├─ acta-audio/       writer de segmentos, recuperación, concat, watchdog, supervisor, pipeline
 │  ├─ acta-store/       SQLite + FTS5 + sqlite-vec, repos, búsqueda híbrida, embeddings, clustering
 │  ├─ acta-llm/         proveedores LLM, prompts, acta, chat, nombres de grupo, momentos clave
-│  └─ acta-mac-bridge/  cliente del sidecar + adaptadores macOS de los puertos
+│  ├─ acta-mac-bridge/  cliente del sidecar + adaptadores macOS de los puertos
+│  └─ acta-win-bridge/  adaptador de audio Windows sobre el mismo cliente
+├─ sidecars/acta-win/   captura WASAPI (Rust)
 ├─ sidecars/acta-mac/   paquete Swift (process tap, mic, AX, ScreenCaptureKit, FluidAudio)
 └─ apps/desktop/        Tauri v2: src/ (React+TS) y src-tauri/ (composición)
 ```
@@ -60,23 +62,30 @@ Funcionalidades de `acta-core/src/`:
 | `chat/` | `ChatScope`, `ChatThread`, `ChatMessage`, `Citation`, `ChatDelta` | `Retriever`, `ChatStore`, `ChatEngine` |
 | `processing/` | `ProcessingStep`, `ProcessingProgress` | `ProcessingPipeline`, `ProgressSink` |
 | `permissions/` | `PermissionKind`, `PermissionStatus` | `PermissionsProbe` |
-| `settings/` | `Settings` con valores por defecto | — |
+| `settings/` | `Settings` con valores por defecto (`updates.check` avisa de versión nueva vía GitHub) | — |
+| `updates/` | Comparar versiones y parsear el JSON de GitHub Releases (sin red) | — |
 | `api/` | Contrato Tauri: `SessionSnapshot`, `ApiError`, nombres de comandos y eventos | — |
 | raíz | `ids` (UUID v7 tipados), `time` (`UnixMs`, `MediaMs`, `Clock`), `layout` (rutas), `error` (`PortError`) | `Clock` |
 
 Adaptador de cada puerto:
 
-| Puerto | macOS (ahora) | Windows (después, NO ahora) |
+| Puerto | macOS (ahora) | Windows (port en curso) |
 |---|---|---|
-| `AudioSource` | `acta-mac-bridge::audio` (process tap + mic en Swift) | cpal + WASAPI process loopback |
-| `MeetingDetector` | `acta-mac-bridge::detection` | CapabilityAccessManager + UI Automation |
-| `SpeakerNameSource` | `acta-mac-bridge::speakers` (AX Teams) | UI Automation |
-| `ScreenCapturer` | `acta-mac-bridge::screen` (ScreenCaptureKit) | Windows.Graphics.Capture |
-| `Transcriber`, `Diarizer`, `LiveTranscriber` | `acta-mac-bridge::transcription` (FluidAudio) | whisper-rs / ONNX |
-| `PermissionsProbe` | `acta-mac-bridge::permissions` | — |
+| `AudioSource` | `acta-mac-bridge::audio` (process tap + mic en Swift) | `acta-win-bridge::audio` + sidecar `acta-win` (micrófono y loopback WASAPI) |
+| `MeetingDetector` | `acta-mac-bridge::detection` | Sin adaptador |
+| `SpeakerNameSource` | `acta-mac-bridge::speakers` (AX Teams) | Sin adaptador |
+| `ScreenCapturer` | `acta-mac-bridge::screen` (ScreenCaptureKit) | Sin adaptador |
+| `Transcriber`, `Diarizer`, `LiveTranscriber` | `acta-mac-bridge::transcription` (FluidAudio) | Sin adaptador |
+| `PermissionsProbe` | `acta-mac-bridge::permissions` | Sin adaptador |
 | Stores, `Embedder`, `Retriever` | `acta-store` | igual |
 | `LlmProvider` y compañía | `acta-llm` | igual |
 | `ProcessingPipeline` | `acta-audio::processing::DefaultPipeline` | igual |
+
+### Audio experimental en Windows
+
+Al grabar manualmente, se abren el micrófono predeterminado y el loopback WASAPI compartido de la salida predeterminada. Se graba en dos pistas. Con un PID se captura su árbol de procesos. Con varios PID se graba la mezcla de la salida predeterminada, incluidos otros programas que suenen por ella, y se avisa en `acta-win.log`. El loopback admite formatos de mezcla PCM de 16 bits y flotante de 32 bits. Si falla la pista de sistema, se emite `audio.track_state` con `failed` y el micrófono puede seguir grabando.
+
+El sidecar reutiliza `hello`, `capture.start`, `capture.pause`, `capture.resume`, `capture.stop` y `shutdown` del protocolo v1. Quedan pendientes el cambio de objetivo en marcha, la selección de dispositivos, la detección de reuniones, la transcripción, la separación de voces, las capturas de pantalla, la gestión de permisos, los nombres automáticos y el instalador. Para desarrollo, coloca `acta-win.exe` junto a la app o indica su ruta con `ACTA_WIN_SIDECAR`. La prueba de captura real requiere un equipo Windows con micrófono y salida de audio.
 
 ### Dos relojes (no se mezclan)
 
@@ -102,6 +111,7 @@ Adaptador de cada puerto:
    │             ▼                                 ▼                             │
    │         Processing ◀──── CaptureFinalized ── Stopping ◀────────────────────┘
    │             │ ProcessingFinished                     Stop / AutoStopDue / Fatal
+   │             ├─ ProcessingCancelled ─▶ Idle (se borró la reunión)
    │  Dismiss    ▼
    ├──────── Ready
    └──────── Failed ◀── ProcessingFailed / RecoveryFailed
@@ -112,6 +122,7 @@ Reglas que no son obvias:
 | Regla | Detalle |
 |---|---|
 | No bloquea | Desde `Processing`, `Ready` y `Failed` se puede pasar a `Detected` o `Recording`. Los eventos de procesado de **otra** reunión se ignoran (`Ok`, sin efectos). |
+| Borrar mientras procesa | `ProcessingCancelled` corta el trabajo (pendiente o en marcha) y vuelve a `Idle`; no es un fallo y no se emite `ProcessingFailed`. |
 | Pregunta de parada | `MeetingEnded` o `SilenceDetected` en `Recording` abren `stopPrompt`. Si ya hay una pregunta abierta, no se abre otra. Accept lleva a `Stopping{MeetingEndedConfirmed}`. Decline cierra la pregunta y se sigue grabando. |
 | Fatal | Si hay un `Fatal` en `Recording` o `Paused`, se pasa a `Stopping{Error}`: se procesa lo que haya, **no se tira el audio**. |
 | Prompt caducado | Una respuesta a un `promptId` que no es el abierto da `Err`. |
@@ -150,7 +161,7 @@ Recuperación de `trackStalled`: si una pista sigue parada, el supervisor llama 
 |---|---|
 | stdin (Rust → sidecar) | Una línea JSON por comando: `{"id":7,"cmd":"capture.start","args":{…}}`. Los comandos sin argumentos van **sin** `args`. |
 | stdout (sidecar → Rust) | Respuesta: `{"type":"response","id":7,"ok":true,"result":{…}}` o `{"type":"response","id":7,"ok":false,"error":{"code":"…","message":"…"}}`. Evento: `{"type":"event","ts":<unix ms>,"event":"<nombre>","data":{…}}`. |
-| stderr | Logs del sidecar en texto libre. Rust los vuelca a `logs/acta-mac.log`. Nunca lleva protocolo. |
+| stderr | Logs del sidecar en texto libre. Rust los vuelca a `logs/acta-mac.log` o `logs/acta-win.log` según la plataforma. Nunca lleva protocolo. |
 
 - Claves en snake_case. En Swift se usa `.convertToSnakeCase`, así que las propiedades se escriben `bundleIds`, **no** `bundleIDs`.
 - Cada línea ocupa como máximo 1 MiB. Las respuestas pueden llegar **desordenadas** porque cada comando corre en su propia tarea, así que se emparejan por `id`.
@@ -257,7 +268,18 @@ Solo cuentan las apps de `Settings.detection.rules` (lista blanca), así que Typ
 | `indexing` | Chunks, FTS y vectores, más el embedding medio de la reunión | `SearchIndex` |
 | `pruningCaptures` | Promueve las candidatas cercanas a `key_moments` (`llmPick`) y borra el resto | `MeetingStore` |
 
-Durante la grabación, el supervisor guarda las `SpeakerSignal` (roster y hablante activo) en `meetings/<id>/live/speakers.jsonl` para usarlas en el paso de nombres.
+Durante la grabación, el supervisor guarda las `SpeakerSignal` (roster y hablante activo) en `meetings/<id>/live/speakers.jsonl` para usarlas en el paso de nombres. Los eventos `log` del sidecar (stdout) se vuelcan a `tracing` en `acta-mac-bridge` con su nivel. `speakers.watch` registra un diagnóstico sin nombres (accesibilidad, ventanas, nodos, reunión, roster, activo) y, si a los 30 s el sidecar sigue sin Accesibilidad, emite `permissions.changed` → `SpeakerSignal::AccessibilityMissing` → `HealthIssue::PermissionMissing` («acta no puede ver los nombres de Teams: falta Accesibilidad»), una vez por reunión y sin parar la grabación. La comprobación es la del sidecar (`AXIsProcessTrusted`), no la de `acta.app` (pueden diferir por la caché TCC).
+
+### 6.3 Diarización en vivo (pista system)
+
+Mientras se graba (y solo si `transcription.diarization` y hay `live_asr`), una tarea aparte (`acta-audio::live::diarize`) etiqueta a quién habla en system **sin depender de Teams**:
+
+- Cada ~15 s, si hay audio nuevo con voz, escribe un WAV temporal (`live/diarize-win.wav`) con los últimos 5 min de system (anillo propio: el `LiveTap` tira lo confirmado del ASR).
+- Llama al mismo puerto `Diarizer` que el procesado final. Casa etiquetas efímeras con hablantes estables de la sesión por coseno de embedding (umbral = `voiceprintMinSimilarityPct`) y por solape temporal en la zona común. Orden de aparición → «Hablante 1», «Hablante 2»…
+- Nombre: huella guardada (mismos umbrales que §6.4) o, con **prioridad**, Active/Roster de Teams por solape (`LiveSession::on_speaker_signal`).
+- Cada `LiveSegment` de system toma el hablante con más solape; hasta entonces «otros». Al conocerse se reemite el **mismo id** por `live:transcript`.
+- Carga: si una pasada tarda > 20 % del intervalo, se dobla (máx. 60 s). Nunca dos a la vez. 3 fallos seguidos → se apaga con `warn`. Al parar, `abort` de la tarea (no retrasa audio/ASR/watchdog).
+- Idioma fijo ≠ inglés: el filtro de muletillas de baja energía (`filter_live_fillers`) también aplica a system; en el procesado final, `ShortFiller` en system es `Redecode` (nunca `Drop`).
 
 ### 6.4 Fusión del transcript
 
@@ -266,8 +288,10 @@ Durante la grabación, el supervisor guarda las `SpeakerSignal` (roster y hablan
 - Nombre de cada hablante diarizado, por este orden:
   1. Huella de voz con similitud ≥ 0,75 y el mismo `model`.
   2. Hablante activo de Teams con mayor solape temporal.
-  3. "Speaker N".
-- `confirmed` solo lo pone el usuario. La huella **solo se aprende** cuando el usuario confirma el nombre (`speaker_rename` con `remember: true`).
+  3. "Speaker N" (luego el LLM deduce nombres con evidencia citada: presentaciones, vocativos con respuesta, despedidas; título y participantes como candidatos; sin inventar).
+- Dos hablantes no comparten el mismo nombre salvo que casen la misma huella (`voiceprint_id`). El nombre del usuario nunca se asigna a otro.
+- `confirmed` solo lo pone el usuario. La huella **solo se aprende** cuando el usuario confirma el nombre (`speaker_rename` con `remember: true`; al renombrar, «Recordar esta voz» viene marcado por defecto).
+- Al renombrar, la UI ofrece candidatos (`name_suggestions`: LLM con evidencia, huellas bajo el umbral, nombres recordados) e Intro guarda.
 - Eco: las utterances de `system` que se solapan ≥ 80 % con una de `mic` de texto casi igual se descartan.
 - «Yo» solo si es voz del usuario: un segmento `mic` que lo explica el audio `system` de la misma ventana (bleed del altavoz) no es «Yo» (`resolve_bleed`; la transcripción en vivo usa la MISMA función y los mismos umbrales). Además, si Teams dijo (roster `muted` del participante `is_self`, señal reciente) que el usuario estaba silenciado y el segmento cae ENTERO en ese tramo (±1,5 s), tampoco se atribuye a «Yo» (`processing::mute`). Sin señal (Meet) solo actúa el filtro de eco. El audio nunca se borra; ante la duda se conserva.
 - Limpieza con LLM (`transcription.llmCleanup`, encendida de fábrica; solo si hay proveedor): tras la fusión y antes del acta, `TranscriptCleaner` corrige el `text` de cada utterance (jerga con el glosario, puntuación, mayúsculas) en tandas de ≤ 40 segmentos / 6 000 caracteres. La respuesta debe traer los mismos ids en el mismo orden; si no, tiempo agotado o error, esa tanda se queda con el texto crudo y no se cachea. Caché `transcript/cleanup.json` (texto → limpio) invalidada por glosario, idioma y versión del prompt.
@@ -289,7 +313,8 @@ Durante la grabación, el supervisor guarda las `SpeakerSignal` (roster y hablan
 |---|---|
 | `claudeCli` | `<binary_path> -p --safe-mode --output-format json --json-schema '<schema>' --tools "" --strict-mcp-config --no-session-persistence --system-prompt '<sys>' [--model m]`. El prompt va **por stdin** y el `cwd` es un directorio temporal vacío. El resultado es `.result` del JSON. **No usar `--bare`**: ignora el login OAuth del usuario. |
 | `codexCli` | `<binary_path> exec --skip-git-repo-check --ephemeral --sandbox read-only --output-schema <fichero> -o <fichero_salida> [-m m] -`, con el prompt por stdin y `cwd` temporal. |
-| `cursorCli` | `<binary_path> -p --output-format json --mode ask --trust [--model m]`, con el prompt por stdin y `cwd` temporal. Sin flags de system prompt ni de esquema: ambos van delante del prompt y el llamador valida el JSON. `--mode ask` es solo lectura (sin escribir ficheros ni ejecutar comandos); nunca `--force`. El resultado es `.result` del JSON. Los modelos de Ajustes y «Reintentar con…» salen de `llm_list_cli_models` (`cursor-agent models` / `codex debug models` / aliases de Claude). |
+| `cursorCli` | `<binary_path> -p --output-format json --mode ask --trust [--model m]`, con el prompt por stdin y `cwd` temporal. Sin flags de system prompt ni de esquema: ambos van delante del prompt y el llamador valida el JSON. `--mode ask` es solo lectura (sin escribir ficheros ni ejecutar comandos); nunca `--force`. El resultado es `.result` del JSON. Los modelos de Ajustes y «Reintentar con…» salen de `llm_list_cli_models` (`cursor-agent models` / `codex debug models` / aliases de Claude / `opencode models`). |
+| `opencodeCli` | `<binary_path> run --archived --format json [-m m]`, con el prompt por stdin (incluye el esquema JSON cuando aplica) y un `opencode.json` temporal que desactiva snapshots y deniega herramientas. Si `model` está vacío, resuelve el modelo de `~/.config/opencode/opencode.json(c)` o el último no gratuito de `~/.local/state/opencode/model.json`. |
 | `openAiCompatible` | `POST {base_url}/chat/completions` con `response_format: {type: json_schema, strict: true}` y streaming SSE. |
 | `builtIn` | `{modelId}`. acta arranca su propio `llama-server` y le habla por la misma API compatible con OpenAI (§15). |
 | `anthropic` | Messages API. La salida estructurada va con una herramienta cuyo `input_schema` es el esquema. La clave está en el Llavero (`SecretRef`). |
@@ -354,15 +379,21 @@ Requiere el permiso de Grabación de pantalla y `Settings.screen.enabled = true`
    - Por AX: elementos de "está presentando" o la vista de contenido compartido (`source: ax`).
    - Fallback: una región grande y estable que cambia por bloques (`source: frame`).
    - Esto genera `screen.share_state`. Cuando el propio usuario comparte su pantalla queda fuera del MVP.
-3. **Cambio de diapositiva**: dHash de 64 bits por frame. Si la distancia de Hamming con la última guardada es ≥ `phash_threshold` (10) y la imagen se mantiene estable `stable_frames` (2) frames seguidos, se guarda como `slide_change` en `captures/`.
-4. **Candidatas**: mientras se comparte, se guarda una cada `candidate_every_s` (30 s) en `captures/candidates/`, con calidad menor.
-5. **Anillo en memoria**: los últimos `ring_seconds` (20 s) de frames, para que `screen.snapshot{at_unix_ms}` guarde el frame más cercano de forma retroactiva. Lo usan `keyword` y `manual`.
-6. **Pasada del LLM**: `momentos_clave` hace que en `pruningCaptures` se promueva a `llmPick` la candidata más cercana (±15 s). El resto de candidatas se borran si `prune_candidates` está activo.
-7. **Vínculos**:
+   - El supervisor conserva el `source` hasta la puerta de capturas: sin AX (`frame`) se filtra más estricto (ver abajo).
+3. **Cambio de diapositiva (sidecar)**: dHash de 64 bits por frame. Si la distancia de Hamming con la última del detector es ≥ `phash_threshold` (10) y la imagen se mantiene estable `stable_frames` (2) frames seguidos, emite `slide_change`. El supervisor (`CaptureGate`) decide si se conserva.
+4. **Puerta de capturas (`acta-audio::supervisor::gate`)**: evita decenas de casi duplicadas (vídeo de caras, ir y volver entre dos diapositivas, animaciones):
+   - Memoria de hasta 200 firmas (dHash + miniatura 64×36) de la reunión; se compara con **todas**, no solo con la última.
+   - Automáticas (`slide_change`, `candidate`) solo si hay compartición. Con `source: ax`: intervalo mínimo 8 s y basta que dHash **o** firma difieran. Con `source: frame`: intervalo 30 s, hace falta dHash **y** firma con cambio grande.
+   - Tope de automáticas: 1/min de media con ráfaga de 5 (constantes `AUTO_RATE_MS` / `AUTO_BURST`). Manual y portapapeles no cuentan.
+   - `keyword` / `llmPick`: si ya hay una casi igual, no se guarda otra imagen (manual sí siempre).
+5. **Candidatas**: mientras se comparte, el sidecar guarda una cada `candidate_every_s` (30 s) en `captures/candidates/`, con calidad menor; la puerta puede descartarlas.
+6. **Anillo en memoria**: los últimos `ring_seconds` (20 s) de frames, para que `screen.snapshot{at_unix_ms}` guarde el frame más cercano de forma retroactiva. Lo usan `keyword` y `manual`.
+7. **Pasada del LLM**: `momentos_clave` hace que en `pruningCaptures` se promueva a `llmPick` la candidata más cercana (±15 s). El resto de candidatas se borran si `prune_candidates` está activo.
+8. **Vínculos**:
    - Cada captura se asocia a la ruta del tema de la escaleta que la contiene (`topic_path` "2.1").
    - Las refs `cN` que el LLM puso en `tareas[].capturas` se guardan en `capture_action_items`.
    - Las capturas aparecen en el timeline como `capture`.
-8. Ficheros JPEG (calidad 0,8), escritos con `.tmp` + rename. El sidecar los deja como `captures/<unix_ms>-<reason>.jpg` (candidatas: `captures/candidates/<unix_ms>.jpg`) y el supervisor los **renombra** a `captures/<media_ms 9 dígitos>-<reason>.jpg` con `wall_to_media` del manifiesto en memoria (`DataLayout::capture_rel_path`). La UI muestra `<dataDir>/meetings/<id>/<path>`; `topicPath` es la ruta 1-based del tema más profundo ("2.1").
+9. Ficheros JPEG (calidad 0,8), escritos con `.tmp` + rename. El sidecar los deja como `captures/<unix_ms>-<reason>.jpg` (candidatas: `captures/candidates/<unix_ms>.jpg`) y el supervisor los **renombra** a `captures/<media_ms 9 dígitos>-<reason>.jpg` con `wall_to_media` del manifiesto en memoria (`DataLayout::capture_rel_path`). La UI muestra `<dataDir>/meetings/<id>/<path>`; `topicPath` es la ruta 1-based del tema más profundo ("2.1").
 
 ---
 
@@ -449,7 +480,7 @@ Tabla completa de comandos: `crates/acta-core/src/api/commands.rs` (documentaci�
 | Grupos | `groups_list`, `group_create`, `group_update`, `group_delete`, `group_set_favourite{id, favourite}`, `group_add_meeting`, `group_remove_meeting`, `group_suggestions_list`, `group_suggestions_refresh`, `group_suggestion_accept`, `group_suggestion_dismiss` |
 | Búsqueda y chat | `search{query}`, `chat_threads_list`, `chat_thread_create`, `chat_thread_delete`, `chat_messages_list`, `chat_send{threadId, text, providerId?, model?}` (proveedor y modelo solo para esa respuesta; devuelve `ChatSendResult` y luego llegan `chat:delta`) |
 | Huellas | `voiceprints_list`, `voiceprint_delete{id}` |
-| Ajustes y diagnóstico | `settings_get`, `settings_update{settings}`, `llm_provider_test{providerId}`, `llm_cli_detect`, `llm_list_cli_models{kind, binaryPath, extraEnv}` (modelos de Claude/Codex/Cursor), `secret_set{providerId, value}`, `secret_delete{providerId}`, `models_status` (incluye `modelId` del producto de voz), `models_download{name}`, `permissions_status`, `permissions_request{kind}`, `open_system_settings{kind}`, `health_get`, `app_info`, `system_profile` (nombre de la cuenta e idiomas de macOS, para la bienvenida), `apps_list` (apps instaladas y en marcha con icono) |
+| Ajustes y diagnóstico | `settings_get`, `settings_update{settings}`, `llm_provider_test{providerId}`, `llm_cli_detect`, `llm_list_cli_models{kind, binaryPath, extraEnv}` (modelos de Claude/Codex/Cursor/OpenCode), `secret_set{providerId, value}`, `secret_delete{providerId}`, `models_status` (incluye `modelId` del producto de voz), `models_download{name}`, `permissions_status`, `permissions_request{kind}`, `open_system_settings{kind}`, `health_get`, `app_info`, `update_status`, `update_check` (consulta a GitHub Releases; se apaga con `Settings.updates.check`), `system_profile` (nombre de la cuenta e idiomas de macOS, para la bienvenida), `apps_list` (apps instaladas y en marcha con icono) |
 | Ventanas | `overlay_set_expanded{expanded}`, `main_window_show{meetingId?}` |
 | Arranque | `launch_at_login_get`, `launch_at_login_set{enabled}` (ítem de inicio con SMAppService vía `auto-launch`; se lee siempre del sistema y no se guarda en `Settings`) |
 
@@ -466,6 +497,7 @@ Tabla completa de comandos: `crates/acta-core/src/api/commands.rs` (documentaci�
 | `model:download` | `ModelDownload` | descargas |
 | `localmodel:download` | `LocalLlmDownload{modelId, stage, receivedBytes, totalBytes, fraction, done, error?}` | descarga del modelo local integrado |
 | `main:navigate` | `MainNavigate{meetingId}` | `main_window_show{meetingId}` (la pastilla abre una reunión) |
+| `update:available` | `UpdateAvailable{version, url, notes}` | hay una versión nueva (GET diario a GitHub; se apaga con `Settings.updates.check`) |
 
 Ventanas (`tauri.conf.json`, con `macOSPrivateApi: true`):
 
@@ -530,12 +562,12 @@ WP6 es ahora dueño de la integración y de los contratos. Cambios hechos (Rust,
 |---|---|---|
 | `llm::ProviderKind::ClaudeCli` | `effort: Option<String>` → `claude -p --effort <nivel>` | WP3 |
 | `settings::DetectionSettings` | `denylist: Vec<String>` (bundle ids que nunca disparan; se quitan de `rules` y se filtran los eventos) | WP5 |
-| `api::CliDetection` | `claude_env`, `codex_env`, `cursor_env` (variables del alias con `$HOME` expandido). La detección prueba `zsh -lc` y, si no, `zsh -ic` (lee `~/.zshrc`) | El `claude` del usuario puede ser un alias con `CLAUDE_CONFIG_DIR` |
+| `api::CliDetection` | `claude_env`, `codex_env`, `cursor_env`, `opencode_env`, `opencode_model` (variables del alias con `$HOME` expandido; modelo por defecto/reciente de OpenCode). La detección prueba `zsh -ic` y, si no, `zsh -lc`; si `command -v` responde una función de shell, `whence -p`. Respaldo `~/.opencode/bin/opencode` | El `claude` del usuario puede ser un alias con `CLAUDE_CONFIG_DIR` |
 | `api` | Comandos `secret_set`, `secret_delete` (Llavero, cuenta `provider:<id>`), `models_status`, `models_download`; DTO `ModelStatus`; evento `main:navigate` | WP5 |
 | `library::SearchIndex` | `remove_meeting` → `unindex_meeting`; `stale_meetings()` | Choque de nombres con `GroupStore::remove_meeting`; reindexar reuniones cuyo embedding falló |
 | `library::MeetingStore` | `save_screen_shares`, `get_capture` | Timeline con `screenShare`; borrar el fichero de una captura |
 | `screen::ScreenShare` | Nuevo `{start, end?, presenter?}` en tiempo media | Timeline |
-| `layout` | `live/screen.jsonl`, `transcript/segments-<track>.json`, `transcript/diarization-result.json`, `llm/minutes.json`, `capture_rel_path` | Cachés del pipeline para reprocesar pasos sueltos |
+| `layout` | `live/screen.jsonl`, `live/diarize-win.wav`, `transcript/segments-<track>.json`, `transcript/diarization-result.json`, `llm/minutes.json`, `capture_rel_path` | Cachés del pipeline / ventana de diarización en vivo |
 | store (migración `0002`) | `meetings.title_edited`, `meetings.index_stale`, tabla `screen_shares`; `save_minutes` aplica `suggested_title` si el usuario no editó el título y conserva `done` de tareas con el mismo texto | WP2 |
 | `Protocol.swift` / `protocol.rs` | `init` públicos en todos los structs (adiós a `Wire.make`); constante `speakerEmbeddingModel` / `SPEAKER_EMBEDDING_MODEL` = `fluidaudio-wespeaker-community1-256` | WP4 |
 | `SegmentWriter` | `manifest()`, `recorded_ms()`, `meeting_id()`. Al reanudar ya rebasaba el origen de `pts_us` (sin rellenar el salto): test de regresión añadido | WP4 |

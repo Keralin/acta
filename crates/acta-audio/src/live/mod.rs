@@ -19,8 +19,13 @@
 //!   micro, o cae entero en un tramo en el que el usuario estaba silenciado,
 //!   no se enseña. Solo se OCULTA: sigue en el estado guardado y en el audio,
 //!   y el final decide con todos los datos.
+//! - Pista system: hasta que la diarización en vivo ([`diarize`]) asigna un
+//!   hablante, sale «otros»; al conocerse se reemite el mismo id con el nombre.
+
+pub mod diarize;
 
 use crate::fileio::write_atomic;
+use crate::live::diarize::{LiveSpeakerBook, SystemRing, tag_system_segments};
 use crate::processing::energy::{Envelope, FRAME_MS, TrackLevels};
 use crate::processing::merge::resolve_bleed;
 use crate::processing::mute::MuteTimeline;
@@ -132,10 +137,21 @@ impl LevelTrack {
 }
 
 /// Samples escritos por pista desde lo último confirmado.
-#[derive(Default)]
 pub struct LiveTap {
     tracks: Mutex<[TapTrack; 2]>,
     levels: Mutex<[LevelTrack; 2]>,
+    /// Anillo de system para diarizar (no se tira al confirmar ASR).
+    system_ring: Arc<Mutex<SystemRing>>,
+}
+
+impl Default for LiveTap {
+    fn default() -> Self {
+        Self {
+            tracks: Mutex::default(),
+            levels: Mutex::default(),
+            system_ring: Arc::new(Mutex::new(SystemRing::new(5 * 60 * 16_000))),
+        }
+    }
 }
 
 fn ti(track: Track) -> usize {
@@ -146,9 +162,16 @@ fn ti(track: Track) -> usize {
 }
 
 impl LiveTap {
+    pub fn system_ring(&self) -> Arc<Mutex<SystemRing>> {
+        self.system_ring.clone()
+    }
+
     /// `position` = sample de `data[0]` en la línea media de la pista.
     pub fn append(&self, track: Track, position: u64, data: &[i16]) {
         self.feed_levels(track, position, data);
+        if track == Track::System {
+            self.system_ring.lock().unwrap_or_else(|e| e.into_inner()).append(position, data);
+        }
         let mut all = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
         let t = &mut all[ti(track)];
         if t.buf.is_empty() && t.start == 0 {
@@ -348,6 +371,24 @@ pub fn dbfs(samples: &[i16]) -> f32 {
 }
 
 pub fn write_wav(path: &Path, rate: u32, samples: &[i16]) -> PortResult<()> {
+    let bytes = wav_bytes(path, rate, samples)?;
+    Ok(write_atomic(path, &bytes)?)
+}
+
+/// Como [`write_wav`] para un fichero de usar y tirar: sin esperar a que el disco lo
+/// confirme (con minutos de audio cada pocos segundos es caro) y fuera del hilo async.
+pub async fn write_temp_wav(path: &Path, rate: u32, samples: Vec<i16>) -> PortResult<()> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let bytes = wav_bytes(&path, rate, &samples)?;
+        Ok(std::fs::write(&path, bytes)?)
+    })
+    .await
+    .map_err(|e| acta_core::PortError::Internal(format!("join: {e}")))?
+}
+
+/// El WAV completo en memoria; crea la carpeta de `path` si falta.
+fn wav_bytes(path: &Path, rate: u32, samples: &[i16]) -> PortResult<Vec<u8>> {
     let spec = hound::WavSpec { channels: 1, sample_rate: rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
     let mut cursor = std::io::Cursor::new(Vec::with_capacity(44 + samples.len() * 2));
     {
@@ -360,7 +401,7 @@ pub fn write_wav(path: &Path, rate: u32, samples: &[i16]) -> PortResult<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    Ok(write_atomic(path, cursor.get_ref())?)
+    Ok(cursor.into_inner())
 }
 
 pub fn read_state(layout: &DataLayout, id: MeetingId, track: Track) -> Option<LiveAsrState> {
@@ -390,27 +431,49 @@ pub struct LiveSession {
     pub tracks: Mutex<Vec<TrackLive>>,
     /// Cuándo estuvo silenciado el usuario según Teams (tiempo media).
     pub mute: Mutex<MuteTimeline>,
+    /// Hablantes de system (diarización en vivo + Active de Teams).
+    pub speakers: Mutex<LiveSpeakerBook>,
+    /// Anillo de system (misma instancia que `tap.system_ring`).
+    pub system_ring: Arc<Mutex<SystemRing>>,
 }
 
 impl LiveSession {
     pub fn new(meeting_id: MeetingId) -> Arc<Self> {
+        let tap = Arc::new(LiveTap::default());
+        let system_ring = tap.system_ring();
         Arc::new(Self {
             meeting_id,
-            tap: Arc::new(LiveTap::default()),
+            tap,
             tracks: Mutex::new(Track::ALL.into_iter().map(TrackLive::new).collect()),
             mute: Mutex::new(MuteTimeline::default()),
+            speakers: Mutex::new(LiveSpeakerBook::default()),
+            system_ring,
         })
     }
 
-    /// Una señal de Teams vista en `at_ms` (tiempo media).
-    pub fn on_speaker_signal(&self, signal: &SpeakerSignal, at_ms: u64) {
+    /// Una señal de Teams vista en `at_ms` (tiempo media). Si Teams pone
+    /// nombre a un hablante ya diarizado, reemite esos segmentos (mismo id).
+    pub fn on_speaker_signal(&self, signal: &SpeakerSignal, at_ms: u64) -> Vec<LiveSegment> {
         self.mute.lock().unwrap_or_else(|e| e.into_inner()).on_signal(signal, at_ms);
+        let renamed = {
+            let mut book = self.speakers.lock().unwrap_or_else(|e| e.into_inner());
+            book.on_signal(signal, at_ms);
+            book.apply_teams_names()
+        };
+        if renamed { diarize::reemit_system(self) } else { Vec::new() }
     }
 
-    /// Todos los segmentos, en orden temporal.
+    /// Todos los segmentos, en orden temporal (system ya con hablante si se conoce).
     pub fn transcript(&self) -> LiveTranscript {
+        let book = self.speakers.lock().unwrap_or_else(|e| e.into_inner());
         let tracks = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
-        let mut segments: Vec<LiveSegment> = tracks.iter().flat_map(TrackLive::all).collect();
+        let mut segments: Vec<LiveSegment> = tracks
+            .iter()
+            .flat_map(|t| {
+                let segs = t.all();
+                if t.track == Track::System { tag_system_segments(&book, segs) } else { segs }
+            })
+            .collect();
         segments.sort_by_key(|s| (s.start_ms, s.id.clone()));
         LiveTranscript { session_id: self.meeting_id, segments }
     }
@@ -493,10 +556,10 @@ pub async fn step_track(
         transcribe_window(layout, session.meeting_id, track, cfg.rate, &samples, transcriber, language.clone()).await?
     };
     // Con idioma fijo ≠ inglés: no mostrar muletillas inglesas cortas de baja
-    // energía en el mic (ruido / bleed que Parakeet escribe como «Yeah.»).
-    if track == Track::Mic && crate::processing::language_filter::applies_to_hint(language.as_deref()) {
+    // energía (ruido / bleed que Parakeet escribe como «Yeah.») en mic ni system.
+    if crate::processing::language_filter::applies_to_hint(language.as_deref()) {
         let rate_u = cfg.rate;
-        segments = crate::processing::language_filter::filter_live_mic_fillers(segments, |s| {
+        segments = crate::processing::language_filter::filter_live_fillers(segments, |s| {
             let a = ((s.start_ms * u64::from(rate_u) / 1000) as usize).min(samples.len());
             let b = ((s.end_ms * u64::from(rate_u) / 1000) as usize).min(samples.len()).max(a);
             if a >= b {
@@ -513,7 +576,12 @@ pub async fn step_track(
         (changed, t.state.clone())
     };
     save_state(layout, session.meeting_id, track, &state)?;
-    let changed = if track == Track::Mic { keep_user_voice(session, changed) } else { changed };
+    let changed = if track == Track::Mic {
+        keep_user_voice(session, changed)
+    } else {
+        let book = session.speakers.lock().unwrap_or_else(|e| e.into_inner());
+        tag_system_segments(&book, changed)
+    };
     // Se guarda 1 s de margen por si la ventana siguiente necesita contexto.
     session.tap.drop_before(track, (state.covered_ms * rate / 1000).saturating_sub(rate));
     Ok(changed)
@@ -691,7 +759,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn live_mic_hides_low_energy_english_fillers_when_language_is_fixed() {
+    async fn live_hides_low_energy_english_fillers_on_mic_and_system_when_language_is_fixed() {
         struct FillerAsr;
         #[async_trait::async_trait]
         impl Transcriber for FillerAsr {
@@ -717,6 +785,14 @@ mod tests {
         let quiet: Vec<i16> = (0..5_000 * 16).map(|i| if i % 2 == 0 { 184 } else { -184 }).collect();
         session.tap.append(Track::Mic, 0, &quiet);
         let c = step_track(&session, Track::Mic, &FillerAsr, &layout, Some("es".into()), &cfg)
+            .await
+            .unwrap_or_default();
+        assert!(c.iter().all(|s| !s.text.to_lowercase().starts_with("yeah")), "{c:?}");
+        assert!(c.iter().any(|s| s.text.contains("presupuesto")), "{c:?}");
+        // También en system.
+        let session_sys = LiveSession::new(MeetingId::from_u128(11));
+        session_sys.tap.append(Track::System, 0, &quiet);
+        let c = step_track(&session_sys, Track::System, &FillerAsr, &layout, Some("es".into()), &cfg)
             .await
             .unwrap_or_default();
         assert!(c.iter().all(|s| !s.text.to_lowercase().starts_with("yeah")), "{c:?}");

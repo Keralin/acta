@@ -223,6 +223,8 @@ mod tests {
             name_source: NameSource::Generic,
             confirmed: false,
             voiceprint_id: None,
+        name_evidence: None,
+        name_suggestions: vec![],
         }
     }
 

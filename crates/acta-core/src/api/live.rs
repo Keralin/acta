@@ -25,8 +25,8 @@ use crate::ids::{MeetingId, ProviderId};
 use crate::permissions::{PermissionKind, PermissionStatus};
 use serde::{Deserialize, Serialize};
 
-/// Quién habla en un segmento en vivo: `"yo"` (micro), `"otros"` (sistema,
-/// aún sin diarizar) o un nombre si Teams dice quién habla.
+/// Quién habla en un segmento en vivo: `"yo"` (micro), `"otros"` (sistema
+/// aún sin diarizar), `"Hablante N"`, nombre de huella o el de Teams.
 pub const LIVE_SPEAKER_ME: &str = "yo";
 pub const LIVE_SPEAKER_OTHERS: &str = "otros";
 
@@ -80,7 +80,7 @@ pub struct LiveAnswer {
 pub struct AvailableProvider {
     pub provider_id: ProviderId,
     pub label: String,
-    /// `claudeCli` | `codexCli` | `cursorCli` | `openAiCompatible` | `anthropic` | `builtIn`.
+    /// `claudeCli` | `codexCli` | `cursorCli` | `opencodeCli` | `openAiCompatible` | `anthropic` | `builtIn`.
     pub kind: String,
     /// Modelos elegibles. Puede estar vacío (el CLI usa el suyo por defecto).
     pub models: Vec<String>,

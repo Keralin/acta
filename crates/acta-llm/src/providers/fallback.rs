@@ -344,6 +344,11 @@ mod tests {
             effort: None,
             extra_env: BTreeMap::new(),
         }));
+        assert!(!is_local_kind(&ProviderKind::OpenCodeCli {
+            binary_path: "/x".into(),
+            model: None,
+            extra_env: BTreeMap::new(),
+        }));
     }
 
     #[test]

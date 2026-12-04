@@ -15,6 +15,7 @@
 //! | `main:navigate` | `MainNavigate` | `main_window_show{meetingId}`: la ventana principal abre esa reunión |
 //! | `live:transcript` | `LiveTranscript` | cada pocos segundos mientras graba (ver `api::live`) |
 //! | `live:answer` | `LiveAnswer` | streaming de `live_ask` |
+//! | `update:available` | `UpdateAvailable` | hay una versión nueva (consulta diaria a GitHub) |
 
 use crate::ids::MeetingId;
 use crate::library::MeetingStatus;
@@ -38,6 +39,8 @@ pub mod event_names {
     pub const LIVE_ANSWER: &str = "live:answer";
     /// `api::PermissionChanged`.
     pub const PERMISSIONS_CHANGED: &str = "permissions:changed";
+    /// `updates::UpdateAvailable` (versión nueva en GitHub).
+    pub const UPDATE_AVAILABLE: &str = "update:available";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

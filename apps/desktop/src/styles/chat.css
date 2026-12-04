@@ -132,3 +132,10 @@
 }
 /* Dentro del compositor (ya es cristal) un segundo backdrop-filter no desenfoca: fondo opaco para que se lea. */
 .model-picker .model-pop { background: var(--card-solid); -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+/* «Chat nuevo» y «Anteriores», junto al modelo. El menú se abre hacia arriba. */
+.chat-tool { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border: 0; border-radius: var(--r-capsule); background: none; color: var(--fg-2); font-size: var(--t-caption); white-space: nowrap; }
+.chat-tool:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.chat-history { position: relative; display: inline-flex; }
+.chat-history .menu { top: auto; bottom: calc(100% + 8px); right: auto; left: 0; }
+.chat-history .menu-item .menu-note { flex: none; }

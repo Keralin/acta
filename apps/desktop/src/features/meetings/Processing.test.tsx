@@ -207,6 +207,9 @@ describe("mientras se procesa", () => {
   it("enseña los pasos según llegan", async () => {
     const { controls, d } = mount(processing);
     await screen.findByRole("heading", { name: "Daily del equipo" });
+    // La pantalla se suscribe en un efecto posterior al pintado: sin vaciarlo, a veces
+    // el evento se emitía antes de que nadie escuchara.
+    await act(async () => {});
     act(() => controls.emit("processing:progress", { meetingId: d.meeting.id, step: "transcribing", fraction: 0.2 }));
     act(() => controls.emit("processing:progress", { meetingId: d.meeting.id, step: "diarizing", fraction: 0 }));
     const steps = within(await screen.findByRole("list", { name: "Pasos del procesado" })).getAllByRole("listitem");

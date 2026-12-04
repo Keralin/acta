@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { LiveSegment, MeetingApp } from "../../api";
 import { useApi, useApiEvent } from "../../app/ApiContext";
 import { LiveAsk } from "./LiveAsk";
+import { LiveNote } from "./LiveNote";
 import { LiveView } from "./LiveView";
 
 interface Props {
@@ -65,6 +66,7 @@ export function LiveContainer({ sessionId, elapsedMs, paused, app }: Props) {
       app={app}
       livePreview={livePreview}
       flashId={flashId}
+      note={<LiveNote key={sessionId} meetingId={sessionId} />}
       chat={<LiveAsk sessionId={sessionId} segments={segments} onJump={jump} />}
     />
   );

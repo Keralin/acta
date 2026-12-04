@@ -402,6 +402,20 @@ describe("SettingsContainer", () => {
     expect(within(section).getByText("/tmp/acta")).toBeInTheDocument();
   });
 
+  it("acerca de: aviso de versión nueva y Buscar ahora", async () => {
+    const { controls } = setup();
+    await goTo("Acerca de");
+    const section = await screen.findByRole("region", { name: "Acerca de" });
+    const toggle = within(section).getByRole("checkbox", { name: "Avisarme cuando haya una versión nueva" });
+    expect(toggle).toBeChecked();
+    expect(within(section).getByText(/Una vez al día pregunta a GitHub/)).toBeInTheDocument();
+    await userEvent.click(toggle);
+    await userEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+    await waitFor(() => expect(controls.state.settings.updates.check).toBe(false));
+    await userEvent.click(within(section).getByRole("button", { name: "Buscar ahora" }));
+    expect(await within(section).findByText(/Hay una versión nueva: 0.1.4/)).toBeInTheDocument();
+  });
+
   it("muestra el proveedor por defecto y prueba la conexión", async () => {
     const { api } = setup();
     await goTo("Proveedores de IA");
@@ -427,21 +441,35 @@ describe("SettingsContainer", () => {
     });
   });
 
-  it("detecta los CLI y añade Codex y Cursor", async () => {
+  it("detecta los CLI y añade Codex, Cursor y OpenCode", async () => {
     const { api } = setup();
     await goTo("Proveedores de IA");
-    vi.spyOn(api, "llmCliDetect").mockResolvedValue({ claude: "/x/claude", codex: "/x/codex", cursor: "/x/cursor-agent", claudeEnv: { CLAUDE_CONFIG_DIR: "/h/.config/claude" }, codexEnv: {}, cursorEnv: {} });
+    vi.spyOn(api, "llmCliDetect").mockResolvedValue({
+      claude: "/x/claude",
+      codex: "/x/codex",
+      cursor: "/x/cursor-agent",
+      opencode: "/x/opencode",
+      claudeEnv: { CLAUDE_CONFIG_DIR: "/h/.config/claude" },
+      codexEnv: {},
+      cursorEnv: {},
+      opencodeEnv: {},
+      opencodeModel: "github-copilot/gemini-4-neon",
+    });
     await userEvent.click(await screen.findByRole("button", { name: "Detectar CLI instalados" }));
-    expect(await screen.findByText("Detectado en este Mac: Claude Code, Codex y Cursor.")).toBeInTheDocument();
+    expect(await screen.findByText("Detectado en este Mac: Claude Code, Codex, Cursor y OpenCode.")).toBeInTheDocument();
     await userEvent.click(await screen.findByRole("button", { name: "Avanzado de Codex (CLI)" }));
     await userEvent.click(await screen.findByRole("button", { name: "Avanzado de Cursor (CLI)" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Avanzado de OpenCode (CLI)" }));
     await advanced("Avanzado de Claude Code (CLI)");
     expect(await screen.findByDisplayValue("/x/codex")).toBeInTheDocument();
     expect(screen.getByDisplayValue("/x/cursor-agent")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("/x/opencode")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("github-copilot/gemini-4-neon")).toBeInTheDocument();
     expect(screen.getByDisplayValue("/x/claude")).toBeInTheDocument();
     expect(screen.getByDisplayValue("CLAUDE_CONFIG_DIR")).toBeInTheDocument();
     expect(screen.getByDisplayValue("/h/.config/claude")).toBeInTheDocument();
   });
+
 
   it("detectar los CLI dice lo que ha encontrado, o que no hay nada, o por qué ha fallado", async () => {
     const { api } = setup();
@@ -450,9 +478,9 @@ describe("SettingsContainer", () => {
     const button = await screen.findByRole("button", { name: "Detectar CLI instalados" });
     await userEvent.click(button);
     expect(await screen.findByText("Detectado en este Mac: Claude Code.")).toBeInTheDocument();
-    detect.mockResolvedValueOnce({ claude: null, codex: null, cursor: null, claudeEnv: {}, codexEnv: {}, cursorEnv: {} });
+    detect.mockResolvedValueOnce({ claude: null, codex: null, cursor: null, opencode: null, claudeEnv: {}, codexEnv: {}, cursorEnv: {}, opencodeEnv: {} });
     await userEvent.click(button);
-    expect(await screen.findByRole("alert")).toHaveTextContent(/No se ha encontrado Claude Code, Codex ni Cursor/);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/No se ha encontrado Claude Code, Codex, Cursor ni OpenCode/);
     detect.mockRejectedValueOnce({ code: "io", message: "no hay shell" });
     await userEvent.click(button);
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("No se ha podido buscar en este Mac: no hay shell"));
@@ -657,6 +685,9 @@ describe("SettingsContainer", () => {
     expect(req).toHaveBeenCalledWith("screenRecording");
     await userEvent.click(within(screenRec).getByRole("button", { name: "Abrir Ajustes del Sistema" }));
     expect(open).toHaveBeenCalledWith("screenRecording");
+    const ax = within(section).getByRole("listitem", { name: "Accesibilidad" });
+    expect(within(ax).getByText(/quita acta de la lista/i)).toBeInTheDocument();
+    expect(section).toHaveTextContent(/no va firmada/i);
   });
 
   describe("permisos al día", () => {

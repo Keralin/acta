@@ -38,6 +38,22 @@ fn migrate_is_idempotent() {
 }
 
 #[test]
+fn migration_eight_adds_speaker_name_hints_with_safe_defaults() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let conn = db::open(&dir.path().join("acta.db")).expect("open");
+    conn.execute_batch(
+        "INSERT INTO meetings(id,title,platform,started_at,status,created_at,updated_at) VALUES ('m1','D','teams',0,'ready',0,0);
+         INSERT INTO speakers(id,meeting_id,label,track,name_source) VALUES ('s1','m1','Speaker 1','system','generic');",
+    )
+    .expect("insert");
+    let (ev, sug): (Option<String>, String) = conn
+        .query_row("SELECT name_evidence, name_suggestions FROM speakers WHERE id='s1'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .expect("cols");
+    assert_eq!(ev, None);
+    assert_eq!(sug, "[]");
+}
+
+#[test]
 fn migration_two_adds_flags_and_screen_shares() {
     let dir = tempfile::tempdir().expect("tmp");
     let conn = db::open(&dir.path().join("acta.db")).expect("open");

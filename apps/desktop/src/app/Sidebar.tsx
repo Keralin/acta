@@ -1,6 +1,7 @@
 import { AudioLines, FolderOpen, Pause, Play, Search, Settings, Sparkles, Square } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
-import type { Levels, SessionSnapshot } from "../api";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import type { Levels, SessionSnapshot, UpdateAvailable } from "../api";
+import { UpdateNotice } from "../features/updates/UpdateNotice";
 import { STEP_LABEL } from "../features/meetings/ProcessingStatus";
 import { dbToLevel, formatClock, platformLabel } from "../shared/format";
 import { ActaMark } from "../shared/brand/ActaMark";
@@ -128,9 +129,46 @@ interface SidebarProps {
 export function Sidebar({ view, onView, onSearch, live }: SidebarProps) {
   const api = useApi();
   const [version, setVersion] = useState<string | null>(null);
+  const [homebrew, setHomebrew] = useState(false);
+  const [update, setUpdate] = useState<UpdateAvailable | null>(null);
+  const [open, setOpen] = useState(false);
+
+  const hideIfDismissed = useCallback(
+    (info: UpdateAvailable | null, dismissed: string | null | undefined) => {
+      if (!info) return null;
+      if (dismissed && dismissed === info.version) return null;
+      return info;
+    },
+    [],
+  );
+
   useEffect(() => {
-    api.appInfo().then((i) => setVersion(i.version), () => setVersion(null));
-  }, [api]);
+    api.appInfo().then(
+      (i) => {
+        setVersion(i.version);
+        setHomebrew(i.homebrew);
+      },
+      () => setVersion(null),
+    );
+    void Promise.all([api.updateStatus(), api.settingsGet()]).then(([status, settings]) => {
+      setUpdate(hideIfDismissed(status.available, settings.updates?.dismissedVersion));
+    });
+  }, [api, hideIfDismissed]);
+
+  useApiEvent("update:available", (info) => {
+    void api.settingsGet().then((settings) => {
+      setUpdate(hideIfDismissed(info, settings.updates?.dismissedVersion));
+    });
+  });
+
+  const later = () => {
+    if (!update) return;
+    const version = update.version;
+    setUpdate(null);
+    setOpen(false);
+    void api.settingsGet().then((s) => api.settingsUpdate({ ...s, updates: { ...s.updates, dismissedVersion: version } }));
+  };
+
   return (
     <aside className="sidebar">
       <div className="side-brand" aria-hidden>
@@ -161,7 +199,19 @@ export function Sidebar({ view, onView, onSearch, live }: SidebarProps) {
         ))}
       </nav>
       <RecordControl />
-      {version ? <p className="side-version num muted selectable">v{version}</p> : null}
+      <div className="side-foot">
+        {update ? (
+          <UpdateNotice
+            info={update}
+            homebrew={homebrew}
+            open={open}
+            onToggle={() => setOpen((o) => !o)}
+            onOpenNotes={(url) => void api.openExternalUrl(url)}
+            onLater={later}
+          />
+        ) : null}
+        {version ? <p className="side-version num muted selectable">v{version}</p> : null}
+      </div>
     </aside>
   );
 }

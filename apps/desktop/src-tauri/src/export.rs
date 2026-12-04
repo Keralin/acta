@@ -7,12 +7,13 @@
 //! «descargar». La capa de Tauri revela el fichero resultante en el Finder.
 
 use crate::app::AppCore;
+use acta_core::api::{LIVE_SPEAKER_ME, LIVE_SPEAKER_OTHERS, LiveTranscript};
 use acta_core::ids::MeetingId;
 use acta_core::library::MeetingStore;
 use acta_core::time::MediaMs;
 use acta_core::transcription::Transcript;
 use acta_core::{PortError, PortResult};
-use acta_llm::transcript::{format_date, mmss, speaker_label};
+use acta_llm::transcript::{format_date, me_label, mmss, speaker_label};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -63,6 +64,34 @@ pub fn render_transcript(title: &str, started: &str, duration: MediaMs, transcri
     out
 }
 
+/// Texto provisional del directo, con la cabecera que avisa de que los
+/// hablantes aún no están identificados.
+pub fn render_live_transcript(title: &str, started: &str, duration: MediaMs, live: &LiveTranscript, me_name: &str, format: TranscriptFormat) -> String {
+    let mut segments: Vec<_> = live.segments.iter().filter(|s| !s.text.trim().is_empty()).collect();
+    segments.sort_by_key(|s| (s.start_ms, s.id.as_str()));
+    let meta = if duration.0 > 0 { format!("{started} · {}", mmss(duration)) } else { started.to_owned() };
+    let header = "Transcripción provisional (aún se están identificando los hablantes)";
+    let mut out = String::new();
+    match format {
+        TranscriptFormat::Txt => out.push_str(&format!("{title}\n{meta}\n\n{header}\n\n")),
+        TranscriptFormat::Md => out.push_str(&format!("# {title}\n\n*{meta}*\n\n**{header}**\n\n")),
+    }
+    for s in segments {
+        let who = match s.speaker.as_str() {
+            LIVE_SPEAKER_ME => me_label(me_name),
+            LIVE_SPEAKER_OTHERS => "Otros".to_owned(),
+            other => other.to_owned(),
+        };
+        let at = mmss(MediaMs(s.start_ms));
+        let text = s.text.trim();
+        match format {
+            TranscriptFormat::Txt => out.push_str(&format!("[{at}] {who}: {text}\n")),
+            TranscriptFormat::Md => out.push_str(&format!("**[{at}] {who}:** {text}\n\n")),
+        }
+    }
+    out
+}
+
 /// Título apto para nombre de fichero (sin `/`, `:` ni control) y de largo razonable.
 fn file_stem(title: &str) -> String {
     let cleaned: String = title.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() { '-' } else { c }).collect();
@@ -94,13 +123,30 @@ impl AppCore {
 
     pub async fn meeting_export_transcript(&self, id: MeetingId, format: TranscriptFormat) -> PortResult<ExportedFile> {
         let meeting = self.store.get_meeting(id).await?.ok_or_else(|| PortError::NotFound("No existe esa reunión.".into()))?;
-        let transcript = self.store.get_transcript(id).await?.filter(|t| !t.utterances.is_empty());
-        let transcript = transcript.ok_or_else(|| PortError::NotFound("Esta reunión todavía no tiene transcripción.".into()))?;
         let me = crate::pipeline::read(&self.settings).user.display_name;
-        let body = render_transcript(&meeting.title, &format_date(meeting.started_at), meeting.duration, &transcript, &me, format);
+        let stored = self.store.get_transcript(id).await?.filter(|t| !t.utterances.is_empty());
+        let (body, provisional) = match stored {
+            Some(transcript) => (
+                render_transcript(&meeting.title, &format_date(meeting.started_at), meeting.duration, &transcript, &me, format),
+                false,
+            ),
+            None => {
+                // Aún no hay transcripción definitiva: se descarga lo que ya se
+                // ve en la reunión (el texto del directo).
+                let live = self.live_transcript_get(id).await?;
+                if live.segments.iter().all(|s| s.text.trim().is_empty()) {
+                    return Err(PortError::NotFound("Esta reunión todavía no tiene transcripción.".into()));
+                }
+                (
+                    render_live_transcript(&meeting.title, &format_date(meeting.started_at), meeting.duration, &live, &me, format),
+                    true,
+                )
+            }
+        };
         let dir = self.downloads_dir();
         std::fs::create_dir_all(&dir).map_err(io)?;
-        let path = free_path(&dir, &format!("{} - transcripción", file_stem(&meeting.title)), format.extension());
+        let kind = if provisional { "transcripción provisional" } else { "transcripción" };
+        let path = free_path(&dir, &format!("{} - {kind}", file_stem(&meeting.title)), format.extension());
         std::fs::write(&path, body).map_err(io)?;
         Ok(ExportedFile { path: path.to_string_lossy().into_owned() })
     }

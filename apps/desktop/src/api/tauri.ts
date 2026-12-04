@@ -96,6 +96,8 @@ export function createTauriApi(): ActaApi {
     launchAtLoginSet: (enabled) => invoke(C.launchAtLoginSet, { enabled }),
     healthGet: () => invoke(C.healthGet),
     appInfo: () => invoke(C.appInfo),
+    updateStatus: () => invoke(C.updateStatus),
+    updateCheck: () => invoke(C.updateCheck),
     systemProfile: () => invoke(C.systemProfile),
     appsList: () => invoke(C.appsList),
     openExternalUrl: (url) => invoke(C.openExternalUrl, { url }),

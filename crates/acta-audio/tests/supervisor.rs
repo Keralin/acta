@@ -6,7 +6,7 @@ mod support;
 use acta_audio::supervisor::{SupervisorConfig, SupervisorEvent, SupervisorHandle, spawn_with};
 use acta_audio::writer::{SegmentWriter, SegmentWriterConfig, read_manifest};
 use acta_core::detection::{Confidence, DetectionEvent, Participant, SpeakerSignal};
-use acta_core::library::MeetingStatus;
+use acta_core::library::{MeetingStatus, MeetingStore};
 use acta_core::processing::ProcessingStep;
 use acta_core::recording::*;
 use acta_core::screen::{CaptureReason, ScreenEvent};
@@ -194,7 +194,11 @@ async fn screen_frames_are_renamed_to_media_time_and_linked() {
     screen_ready(&rig, &h).await;
     assert_eq!(rig.screen.requests.lock().unwrap()[0].out_dir, rig.layout.captures_dir(id));
 
-    rig.screen.push(ScreenEvent::ShareStarted { presenter: Some("Ana".into()), at: T0.plus_ms(1_000) });
+    rig.screen.push(ScreenEvent::ShareStarted {
+        presenter: Some("Ana".into()),
+        at: T0.plus_ms(1_000),
+        source: acta_core::screen::ShareSource::Ax,
+    });
     let frame = rig.screen.write_frame(id, T0.plus_ms(1_500), CaptureReason::SlideChange);
     rig.screen.push(ScreenEvent::FrameSaved { frame: frame.clone() });
     let mut cand = rig.screen.write_frame(id, T0.plus_ms(1_600), CaptureReason::Candidate);
@@ -237,10 +241,17 @@ async fn automatic_captures_are_dropped_unless_someone_shares_and_the_frame_chan
     assert!(!idle.path.exists(), "la descartada se borra");
     assert_eq!(rig.store.captures.lock().unwrap().len(), 1);
 
-    rig.screen.push(ScreenEvent::ShareStarted { presenter: None, at: T0.plus_ms(3_000) });
-    let slide = rig.screen.write_frame(id, T0.plus_ms(20_000), CaptureReason::SlideChange);
+    rig.screen.push(ScreenEvent::ShareStarted {
+        presenter: None,
+        at: T0.plus_ms(3_000),
+        source: acta_core::screen::ShareSource::Ax,
+    });
+    // Distinta de la manual (misma reunión: la puerta recuerda todas las firmas).
+    let mut slide = rig.screen.write_frame(id, T0.plus_ms(20_000), CaptureReason::SlideChange);
+    slide.phash = "ffffffffffffffff".into();
     rig.screen.push(ScreenEvent::FrameSaved { frame: slide });
-    let same = rig.screen.write_frame(id, T0.plus_ms(40_000), CaptureReason::SlideChange);
+    let mut same = rig.screen.write_frame(id, T0.plus_ms(40_000), CaptureReason::SlideChange);
+    same.phash = "fffffffffffffffc".into(); // ≤6 bits de la anterior
     rig.screen.push(ScreenEvent::FrameSaved { frame: same.clone() });
     eventually(|| rig.store.captures.lock().unwrap().len() == 2).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -259,7 +270,11 @@ async fn slide_changes_closer_than_eight_seconds_are_dropped_through_the_actor()
     let mut rx = h.subscribe();
     let id = detect_and_accept(&rig, &h, &mut rx).await;
     screen_ready(&rig, &h).await;
-    rig.screen.push(ScreenEvent::ShareStarted { presenter: None, at: T0.plus_ms(500) });
+    rig.screen.push(ScreenEvent::ShareStarted {
+        presenter: None,
+        at: T0.plus_ms(500),
+        source: acta_core::screen::ShareSource::Ax,
+    });
 
     let frame = |at: u64, hash: &str| {
         let mut f = rig.screen.write_frame(id, T0.plus_ms(at as i64), CaptureReason::SlideChange);
@@ -322,7 +337,11 @@ async fn denied_screen_capture_is_retried_and_the_warning_clears_when_it_works()
     assert_eq!(*rig.screen.attempts.lock().unwrap(), 3);
     assert!(h.health().await.unwrap().iter().all(|w| !is_screen(w)), "ya no sale en la pastilla");
     // Y las capturas llegan.
-    rig.screen.push(ScreenEvent::ShareStarted { presenter: None, at: T0.plus_ms(22_000) });
+    rig.screen.push(ScreenEvent::ShareStarted {
+        presenter: None,
+        at: T0.plus_ms(22_000),
+        source: acta_core::screen::ShareSource::Ax,
+    });
     let frame = rig.screen.write_frame(id, T0.plus_ms(23_000), CaptureReason::SlideChange);
     rig.screen.push(ScreenEvent::FrameSaved { frame });
     wait_for(&mut rx, |e| matches!(e, SupervisorEvent::CaptureSaved(_))).await;
@@ -444,6 +463,95 @@ async fn speaker_signals_are_logged_and_pid_changes_retarget_the_tap() {
     app.audio_pids = vec![42, 43, 99];
     rig.detector.push(DetectionEvent::AudioPidsChanged { app, at: T0.plus_ms(200) });
     eventually(|| rig.audio.retargets.lock().unwrap().iter().any(|t| t.pids == vec![42, 43, 99])).await;
+    let _ = h;
+}
+
+#[tokio::test]
+async fn cancelling_the_active_job_stops_it_and_continues_with_the_next() {
+    let gate = Arc::new(Notify::new());
+    let rig = Rig::with_pipeline(FakePipeline { gate: Some(gate.clone()), ..FakePipeline::default() });
+    let h = start(&rig, Settings::default()).await;
+    let first = recording_id(&h.send(SessionEvent::StartRequested { app: None, at: T0 }).await.unwrap().state);
+    h.send(SessionEvent::StopRequested { reason: StopReason::User, at: T0.plus_ms(10) }).await.unwrap();
+    eventually(|| !rig.pipeline.runs.lock().unwrap().is_empty()).await;
+
+    let second = acta_core::ids::MeetingId::from_u128(77);
+    rig.store
+        .create_meeting(acta_core::library::NewMeeting {
+            id: second,
+            title: "Otra".into(),
+            platform: acta_core::detection::Platform::Other,
+            app_bundle_id: None,
+            started_at: T0,
+            language: "es".into(),
+        })
+        .await
+        .unwrap();
+    // La primera está en marcha y además otra vez en espera: se cancelan las dos.
+    h.reprocess(first, Vec::new()).unwrap();
+    h.reprocess(second, Vec::new()).unwrap();
+
+    let mut rx = h.subscribe();
+    h.cancel_processing(first).await.unwrap();
+    wait_state(&mut rx, "idle").await;
+    assert_eq!(
+        rig.store.meeting(first).unwrap().status,
+        MeetingStatus::Processing,
+        "cancelar no es un fallo"
+    );
+    eventually(|| rig.pipeline.runs.lock().unwrap().len() == 2).await;
+    gate.notify_one();
+    eventually(|| rig.store.meeting(second).unwrap().status == MeetingStatus::Ready).await;
+    assert_eq!(rig.pipeline.runs.lock().unwrap()[1].0, second);
+}
+
+#[tokio::test]
+async fn cancelling_a_pending_job_removes_it_without_running_it() {
+    let gate = Arc::new(Notify::new());
+    let rig = Rig::with_pipeline(FakePipeline { gate: Some(gate.clone()), ..FakePipeline::default() });
+    let h = start(&rig, Settings::default()).await;
+    let first = recording_id(&h.send(SessionEvent::StartRequested { app: None, at: T0 }).await.unwrap().state);
+    h.send(SessionEvent::StopRequested { reason: StopReason::User, at: T0.plus_ms(10) }).await.unwrap();
+    eventually(|| !rig.pipeline.runs.lock().unwrap().is_empty()).await;
+
+    let second = acta_core::ids::MeetingId::from_u128(78);
+    rig.store
+        .create_meeting(acta_core::library::NewMeeting {
+            id: second,
+            title: "Otra".into(),
+            platform: acta_core::detection::Platform::Other,
+            app_bundle_id: None,
+            started_at: T0,
+            language: "es".into(),
+        })
+        .await
+        .unwrap();
+    h.reprocess(second, Vec::new()).unwrap();
+    h.cancel_processing(second).await.unwrap();
+
+    gate.notify_one();
+    eventually(|| rig.store.meeting(first).unwrap().status == MeetingStatus::Ready).await;
+    assert_eq!(rig.pipeline.runs.lock().unwrap().len(), 1, "el pendiente no llega a correr");
+}
+
+#[tokio::test]
+async fn teams_without_accessibility_raises_a_health_warning_once() {
+    use acta_core::permissions::PermissionKind;
+    use acta_core::recording::HealthIssue;
+    let rig = Rig::new();
+    let h = start(&rig, Settings::default()).await;
+    let mut rx = h.subscribe();
+    let id = detect_and_accept(&rig, &h, &mut rx).await;
+    rig.speakers.push(SpeakerSignal::AccessibilityMissing { at: T0.plus_ms(30_000) });
+    let ev = wait_for(&mut rx, |e| {
+        matches!(e, SupervisorEvent::Health(w) if !w.cleared && w.issue == HealthIssue::PermissionMissing { permission: PermissionKind::Accessibility })
+    })
+    .await;
+    let SupervisorEvent::Health(w) = ev else { panic!() };
+    assert!(w.message.contains("acta no puede ver los nombres de Teams: falta Accesibilidad"), "{}", w.message);
+    // No se escribe en speakers.jsonl.
+    let path = rig.layout.live_speakers_path(id);
+    assert!(!path.exists() || std::fs::read_to_string(&path).unwrap().is_empty());
     let _ = h;
 }
 
@@ -705,7 +813,11 @@ async fn a_slow_screen_start_delays_neither_the_recording_nor_the_watchdog() {
 
     gate.notify_one();
     screen_ready(&rig, &h).await;
-    rig.screen.push(ScreenEvent::ShareStarted { presenter: None, at: T0.plus_ms(5_000) });
+    rig.screen.push(ScreenEvent::ShareStarted {
+        presenter: None,
+        at: T0.plus_ms(5_000),
+        source: acta_core::screen::ShareSource::Ax,
+    });
     eventually_async_sharing(&h).await;
 }
 

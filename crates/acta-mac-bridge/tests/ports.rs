@@ -127,7 +127,8 @@ async fn screen_start_maps_share_state_and_frames_and_snapshot() {
         next(&mut s).await,
         ScreenEvent::ShareStarted {
             presenter: Some("Ana".into()),
-            at: UnixMs(1_700_000_000_000)
+            at: UnixMs(1_700_000_000_000),
+            source: acta_core::screen::ShareSource::Ax,
         }
     );
     // El segundo sharing=true (otra fuente) no repite ShareStarted.

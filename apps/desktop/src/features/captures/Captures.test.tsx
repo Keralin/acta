@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { createMockApi } from "../../api";
@@ -82,6 +82,23 @@ describe("CapturesTab", () => {
 });
 
 describe("CapturesContainer", () => {
+  it("no pide la imagen hasta conocer el directorio de datos", async () => {
+    const { api } = createMockApi();
+    let resolve!: (info: Awaited<ReturnType<typeof api.appInfo>>) => void;
+    api.appInfo = () => new Promise((r) => { resolve = r; });
+    render(
+      <ApiProvider api={api}>
+        <CapturesContainer detail={{ ...d, captures: [cap(1)] }} onSeek={() => {}} onChanged={() => {}} />
+      </ApiProvider>,
+    );
+    expect(screen.queryByRole("img", { name: "Captura 1" })).not.toBeInTheDocument();
+    act(() => resolve({ version: "0.1.0-mock", dataDir: "/tmp/acta", sidecarVersion: null, macosVersion: null, homebrew: false }));
+    expect(await screen.findByRole("img", { name: "Captura 1" })).toHaveAttribute(
+      "src",
+      `file:///tmp/acta/meetings/${d.meeting.id}/captures/000001-slideChange.jpg`,
+    );
+  });
+
   it("resuelve la URL con el directorio de datos", async () => {
     const { api } = createMockApi();
     render(

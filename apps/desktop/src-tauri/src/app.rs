@@ -70,6 +70,8 @@ pub struct AppCore {
     pub cancels: Cancels,
     /// Transcripción en vivo de cada grabación (de esta ejecución).
     pub live_sessions: acta_audio::supervisor::LiveSessions,
+    /// Consulta a GitHub Releases (versión nueva).
+    pub updates: Arc<crate::updates::UpdateHub>,
     /// Reuniones con un recorte en marcha: ni otro recorte, ni reproceso, ni borrado a la vez.
     pub trimming: Arc<Mutex<HashSet<MeetingId>>>,
 }
@@ -151,6 +153,8 @@ impl AppCore {
             clipboard: deps.native.clipboard.clone(),
             live: deps.native.live.clone(),
             live_asr: Some(deps.native.transcriber.clone()),
+            live_diarizer: Some(deps.native.diarizer.clone()),
+            voiceprints: Some(deps.store.clone()),
             live_sessions: live_sessions.clone(),
             moments: Arc::new(KeywordMomentDetector::with_defaults(&settings.screen.keywords)),
             store: deps.store.clone(),
@@ -175,6 +179,7 @@ impl AppCore {
             llm_overrides,
             cancels: Arc::default(),
             live_sessions,
+            updates: Arc::new(crate::updates::UpdateHub::new(env!("CARGO_PKG_VERSION"))),
             trimming: Arc::default(),
         })
     }
@@ -406,7 +411,8 @@ impl AppCore {
     }
 
     /// Borra filas y la carpeta (audio, capturas...). No se puede borrar la
-    /// reunión que se está grabando.
+    /// reunión que se está grabando. Si se estaba procesando, se cancela el
+    /// trabajo y se espera a que pare antes de borrar (sin marcarlo como fallo).
     pub async fn meeting_delete(&self, id: MeetingId) -> PortResult<()> {
         let snap = self.supervisor.snapshot().await?;
         if Self::recording_meeting(&snap.state) == Some(id) {
@@ -415,7 +421,12 @@ impl AppCore {
         if self.trimming.lock().unwrap_or_else(|p| p.into_inner()).contains(&id) {
             return Err(PortError::InvalidInput("Espera a que termine el recorte para borrarla.".into()));
         }
-        self.store.delete_meeting(id).await?;
+        // Cortar el procesado es best-effort: si no contesta, se borra igual.
+        let _ = self.supervisor.cancel_processing(id).await;
+        match self.store.delete_meeting(id).await {
+            Ok(()) | Err(PortError::NotFound(_)) => {}
+            Err(e) => return Err(e),
+        }
         match tokio::fs::remove_dir_all(self.layout.meeting_dir(id)).await {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1036,6 +1047,10 @@ impl AppCore {
                         let listed = cli_models::list_models_cached(CliKind::Cursor, binary_path, extra_env, timeout).await;
                         ("cursorCli", listed.inspect_err(|e| tracing::warn!("cursor-agent models: {e}")).unwrap_or_default())
                     }
+                    ProviderKind::OpenCodeCli { binary_path, extra_env, .. } => {
+                        let listed = cli_models::list_models_cached(CliKind::OpenCode, binary_path, extra_env, timeout).await;
+                        ("opencodeCli", listed.inspect_err(|e| tracing::warn!("opencode models: {e}")).unwrap_or_default())
+                    }
                     ProviderKind::Anthropic { .. } => ("anthropic", vec![]),
                     ProviderKind::BuiltIn { .. } => {
                         let hw = match hardware_override {
@@ -1081,18 +1096,32 @@ impl AppCore {
 
     pub async fn llm_cli_detect(&self) -> PortResult<CliDetection> {
         // A la vez: cada uno arranca un `zsh -ic`, que con un `~/.zshrc` pesado tarda segundos.
-        let (claude, codex, cursor) = tokio::try_join!(
+        let (claude, codex, cursor, mut opencode) = tokio::try_join!(
             detect_cli_any(&self.shell, "claude", &self.home),
             detect_cli_any(&self.shell, "codex", &self.home),
             detect_cli_any(&self.shell, "cursor-agent", &self.home),
+            detect_cli_any(&self.shell, "opencode", &self.home),
         )?;
+        if opencode.is_none() {
+            let candidate = self.home.join(".opencode/bin/opencode");
+            if tokio::fs::metadata(&candidate).await.is_ok_and(|m| m.is_file()) {
+                opencode = Some(acta_llm::providers::detect::DetectedCli {
+                    path: candidate,
+                    env: std::collections::BTreeMap::new(),
+                });
+            }
+        }
+        let opencode_model = opencode.as_ref().and_then(|_| acta_llm::providers::opencode::resolve_default_model(&self.home));
         Ok(CliDetection {
             claude: claude.as_ref().map(|d| d.path.to_string_lossy().into_owned()),
             codex: codex.as_ref().map(|d| d.path.to_string_lossy().into_owned()),
             cursor: cursor.as_ref().map(|d| d.path.to_string_lossy().into_owned()),
+            opencode: opencode.as_ref().map(|d| d.path.to_string_lossy().into_owned()),
             claude_env: claude.map(|d| d.env).unwrap_or_default(),
             codex_env: codex.map(|d| d.env).unwrap_or_default(),
             cursor_env: cursor.map(|d| d.env).unwrap_or_default(),
+            opencode_env: opencode.map(|d| d.env).unwrap_or_default(),
+            opencode_model,
         })
     }
 
@@ -1309,7 +1338,23 @@ impl AppCore {
             data_dir: self.layout.root().to_string_lossy().into_owned(),
             sidecar_version: self.native.sidecar_version.clone(),
             macos_version: self.native.macos_version.clone(),
+            homebrew: crate::updates::installed_via_homebrew(),
         }
+    }
+
+    pub fn update_status(&self) -> UpdateStatus {
+        self.updates.status()
+    }
+
+    /// Consulta ahora (botón «Buscar ahora»). Tampoco consulta mientras grabas.
+    pub async fn update_check(&self) -> PortResult<UpdateStatus> {
+        if let Ok(snap) = self.session_get_state().await
+            && crate::updates::is_recording(&snap.state)
+        {
+            return Ok(self.updates.status());
+        }
+        // A mano se contesta la verdad aunque antes se pulsara «Más tarde».
+        Ok(self.updates.check_and_store(self.clock.as_ref(), None, self.emitter.as_ref()).await)
     }
 
     /// Cierre ordenado: para la grabación (se procesará al volver) y el sidecar.

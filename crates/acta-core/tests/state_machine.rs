@@ -531,6 +531,20 @@ fn processing_failure_goes_to_failed_and_dismiss_to_idle() {
 }
 
 #[test]
+fn cancelling_the_processing_of_a_meeting_goes_to_idle_without_error() {
+    let mut ids = SeqIds::new();
+    let processing = SessionState::Processing {
+        meeting_id: mid(M1),
+        step: ProcessingStep::NamingSpeakers,
+    };
+    let t = processing
+        .transition(SessionEvent::ProcessingCancelled { meeting_id: mid(M1) }, &mut ids)
+        .expect("se puede borrar mientras se procesa");
+    assert_eq!(t.next, SessionState::Idle);
+    assert!(t.effects.is_empty());
+}
+
+#[test]
 fn invalid_events_are_rejected_without_changing_state() {
     let mut ids = SeqIds::new();
     let cases = [

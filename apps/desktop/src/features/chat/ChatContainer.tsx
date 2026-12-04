@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatMessage, ChatScope, ChatThread, Citation } from "../../api";
 import { useApi, useApiEvent } from "../../app/ApiContext";
 import { errorMessage } from "../../shared/ui/ui";
+import { ChatTools } from "./ChatTools";
 import { ChatView } from "./ChatView";
 import { chatScopeKey, useChatModel } from "./useChatModel";
 
@@ -22,6 +23,10 @@ export function ChatContainer({ scope, placeholder, suggestions, variant, onCita
   const [error, setError] = useState<string | null>(null);
   const { model, llm, pick, loadProviders, providerNames } = useChatModel(chatScopeKey(scope));
   const thread = useRef<ChatThread | null>(null);
+  const [threads, setThreads] = useState<ChatThread[]>([]);
+  const [currentId, setCurrentId] = useState<string | null>(null);
+  /** Cambia al pasar a otro chat: lo que llegue tarde del anterior no se pinta en este. */
+  const turn = useRef(0);
   /** Respuesta que se está esperando, y las que la persona ha detenido. */
   const pending = useRef<string | null>(null);
   /** «Detener» pulsado antes de saber el id de la respuesta: se cancela en cuanto llega. */
@@ -31,24 +36,70 @@ export function ChatContainer({ scope, placeholder, suggestions, variant, onCita
   streamsRef.current = streams;
   const key = JSON.stringify(scope);
 
+  const show = (t: ChatThread | null) => {
+    thread.current = t;
+    setCurrentId(t?.id ?? null);
+  };
+
   const reload = useCallback(async () => {
-    if (!thread.current) return;
-    setMessages(await api.chatMessagesList(thread.current.id));
+    const t = thread.current;
+    if (!t) return;
+    const msgs = await api.chatMessagesList(t.id);
+    if (thread.current?.id === t.id) setMessages(msgs);
   }, [api]);
 
-  useEffect(() => {
-    let live = true;
-    thread.current = null;
+  /** Deja la pantalla limpia. Lo que esté respondiendo el otro chat sigue y se guarda allí. */
+  const clear = () => {
+    turn.current += 1;
     pending.current = null;
+    stopEarly.current = false;
     setMessages([]);
     setStreams({});
     setStopped({});
+    setBusy(false);
+    setError(null);
+  };
+
+  const refreshThreads = () => {
+    const mine = turn.current;
+    api.chatThreadsList(scope).then(
+      (ts) => turn.current === mine && setThreads(ts),
+      () => {},
+    );
+  };
+
+  const startNew = () => {
+    clear();
+    show(null);
+    refreshThreads();
+  };
+
+  const openThread = (t: ChatThread) => {
+    clear();
+    show(t);
+    refreshThreads();
+    const mine = turn.current;
+    api.chatMessagesList(t.id).then(
+      (msgs) => turn.current === mine && setMessages(msgs),
+      (e: unknown) => turn.current === mine && setError(errorMessage(e)),
+    );
+  };
+
+  useEffect(() => {
+    let live = true;
+    clear();
+    show(null);
+    setThreads([]);
+    const mine = turn.current;
     void api.chatThreadsList(scope).then(async (ts) => {
+      if (!live || turn.current !== mine) return;
+      setThreads(ts);
       const t = ts[0];
-      if (!live || !t) return;
-      thread.current = t;
+      // Si ya se ha preguntado algo mientras cargaba, manda ese chat.
+      if (!t || thread.current) return;
+      show(t);
       const msgs = await api.chatMessagesList(t.id);
-      if (live) setMessages(msgs);
+      if (live && turn.current === mine) setMessages(msgs);
     });
     return () => {
       live = false;
@@ -72,10 +123,17 @@ export function ChatContainer({ scope, placeholder, suggestions, variant, onCita
     setError(null);
     setBusy(true);
     stopEarly.current = false;
+    const mine = turn.current;
     try {
-      if (!thread.current) thread.current = await api.chatThreadCreate(scope);
+      let t = thread.current;
+      if (!t) {
+        t = await api.chatThreadCreate(scope);
+        if (turn.current === mine) show(t);
+      }
       // Sin elección propia no se manda nada: responde el proveedor de chat de Ajustes.
-      const { userMessage, assistantMessageId } = await api.chatSend(thread.current.id, text, llm);
+      const { userMessage, assistantMessageId } = await api.chatSend(t.id, text, llm);
+      // Se ha pasado a otro chat mientras se enviaba: la respuesta se guarda en el suyo.
+      if (turn.current !== mine) return refreshThreads();
       setMessages((prev) => (prev.some((m) => m.id === userMessage.id) ? prev : [...prev, userMessage]));
       if (stopEarly.current) {
         stopEarly.current = false;
@@ -85,6 +143,7 @@ export function ChatContainer({ scope, placeholder, suggestions, variant, onCita
       }
       pending.current = assistantMessageId;
     } catch (e) {
+      if (turn.current !== mine) return;
       setError(errorMessage(e));
       setBusy(false);
     }
@@ -140,6 +199,7 @@ export function ChatContainer({ scope, placeholder, suggestions, variant, onCita
       onStop={stop}
       onRetry={messages.some((m) => m.role === "user") ? retry : undefined}
       onCitation={onCitation}
+      tools={<ChatTools canStartNew={messages.length > 0} others={threads.filter((t) => t.id !== currentId)} onNew={startNew} onOpen={openThread} />}
     />
   );
 }

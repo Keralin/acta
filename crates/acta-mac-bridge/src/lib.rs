@@ -13,8 +13,9 @@
 //!
 //! `client::SidecarClient`: lanza el binario con `tokio::process`,
 //! `kill_on_drop(true)`, lee stdout por líneas, correlaciona respuestas por
-//! `id`, reenvía eventos por un `broadcast`, vuelca stderr a `tracing`, y
-//! reinicia con backoff. SIEMPRE `wait()` al hijo: en parada ordenada
+//! `id`, reenvía eventos por un `broadcast`, vuelca a `tracing` el stderr y
+//! los eventos `log` del stdout (con su nivel), y reinicia con backoff.
+//! SIEMPRE `wait()` al hijo: en parada ordenada
 //! (`shutdown` → espera 2 s → `start_kill` → `wait`) y si muere solo.
 #![deny(clippy::zombie_processes)]
 

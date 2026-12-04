@@ -161,9 +161,9 @@ export function SettingsContainer({ onReplayOnboarding }: { onReplayOnboarding?:
     } catch (e) {
       return setDetecting({ ok: false, text: `No se ha podido buscar en este Mac: ${errorMessage(e)}` });
     }
-    const names = [found.claude ? "Claude Code" : null, found.codex ? "Codex" : null, found.cursor ? "Cursor" : null].filter((n): n is string => n !== null);
+    const names = [found.claude ? "Claude Code" : null, found.codex ? "Codex" : null, found.cursor ? "Cursor" : null, found.opencode ? "OpenCode" : null].filter((n): n is string => n !== null);
     const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} y ${names[names.length - 1]}` : names.join("");
-    setDetecting(names.length > 0 ? { ok: true, text: `Detectado en este Mac: ${list}.` } : { ok: false, text: "No se ha encontrado Claude Code, Codex ni Cursor en este Mac. Si los tienes en una carpeta poco habitual, pon su ruta en «Avanzado»." });
+    setDetecting(names.length > 0 ? { ok: true, text: `Detectado en este Mac: ${list}.` } : { ok: false, text: "No se ha encontrado Claude Code, Codex, Cursor ni OpenCode en este Mac. Si los tienes en una carpeta poco habitual, pon su ruta en «Avanzado»." });
     setDraft((d) => {
       if (!d) return d;
       let providers = d.llm.providers.map((p) => ({ ...p, kind: { ...p.kind } })) as Settings["llm"]["providers"];
@@ -171,15 +171,19 @@ export function SettingsContainer({ onReplayOnboarding }: { onReplayOnboarding?:
         ["claudeCli", "claudeCode", found.claude, found.claudeEnv],
         ["codexCli", "codex", found.codex, found.codexEnv],
         ["cursorCli", "cursor", found.cursor, found.cursorEnv],
+        ["opencodeCli", "openCode", found.opencode, found.opencodeEnv],
       ] as const;
       for (const [type, preset, path, env] of clis) {
         if (!path) continue;
         const existing = providers.find((p) => p.kind.type === type);
         // `env`: las variables que usa el CLI en la terminal de esta persona; se detectan en su Mac, no vienen puestas.
         const target = existing ?? createFromPreset(preset, providers);
-        if (target.kind.type === "claudeCli" || target.kind.type === "codexCli" || target.kind.type === "cursorCli") {
+        if (target.kind.type === "claudeCli" || target.kind.type === "codexCli" || target.kind.type === "cursorCli" || target.kind.type === "opencodeCli") {
           target.kind.binaryPath = path;
           target.kind.extraEnv = { ...target.kind.extraEnv, ...env };
+          if (target.kind.type === "opencodeCli" && !target.kind.model && found.opencodeModel) {
+            target.kind.model = found.opencodeModel;
+          }
         }
         if (!existing) providers = [...providers, target];
       }
@@ -263,7 +267,15 @@ export function SettingsContainer({ onReplayOnboarding }: { onReplayOnboarding?:
               onRefresh={refreshPermissions}
             />
           ) : null}
-          {section === "about" ? <AboutSection info={info} onOpenDataFolder={() => api.openDataFolder().catch((e: unknown) => setMessage(errorMessage(e)))} /> : null}
+          {section === "about" ? (
+            <AboutSection
+              info={info}
+              updates={draft.updates ?? { check: true, dismissedVersion: null }}
+              onUpdates={(updates) => setDraft({ ...draft, updates })}
+              onOpenDataFolder={() => api.openDataFolder().catch((e: unknown) => setMessage(errorMessage(e)))}
+              onCheckUpdate={() => api.updateCheck()}
+            />
+          ) : null}
         </div>
       </div>
       {dirty || message ? (

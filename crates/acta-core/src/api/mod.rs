@@ -19,6 +19,7 @@ pub use commands::*;
 pub use events::*;
 pub use live::*;
 pub use system::*;
+pub use crate::updates::{UpdateAvailable, UpdateStatus};
 
 use crate::PortError;
 use serde::{Deserialize, Serialize};

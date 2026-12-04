@@ -489,6 +489,8 @@ impl Rig {
             clipboard: Some(self.clipboard.clone()),
             live: Some(self.live.clone()),
             live_asr: None,
+            live_diarizer: None,
+            voiceprints: None,
             live_sessions: Arc::default(),
             moments: Arc::new(FakeMoments),
             store: self.store.clone(),

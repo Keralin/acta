@@ -14,6 +14,7 @@
 //!    │               ▼                             ▼                           │
 //!    │           Processing ◀── CaptureFinalized ─ Stopping ◀──────────────────┘
 //!    │               │ ProcessingFinished                     Stop/AutoStopDue/Fatal
+//!    │               ├─ ProcessingCancelled ─▶ Idle (se borró la reunión)
 //!    │ Dismiss       ▼
 //!    ├────────── Ready
 //!    └────────── Failed ◀── ProcessingFailed / RecoveryFailed
@@ -134,6 +135,9 @@ pub enum SessionEvent {
     ProcessingProgress { meeting_id: MeetingId, step: ProcessingStep },
     ProcessingFinished { meeting_id: MeetingId },
     ProcessingFailed { meeting_id: MeetingId, error: String },
+    /// Se borró la reunión mientras se procesaba: el trabajo se corta y no es
+    /// un fallo. La sesión vuelve a `Idle` (la píldora desaparece).
+    ProcessingCancelled { meeting_id: MeetingId },
     /// Al arrancar se encontró un manifiesto en Recording/Paused.
     RecoveryRequired { meeting_id: MeetingId },
     RecoveryFinished { meeting_id: MeetingId },
@@ -402,8 +406,16 @@ impl SessionState {
                     effects: vec![],
                 })
             }
+            (S::Processing { meeting_id, .. }, E::ProcessingCancelled { meeting_id: m }) if *meeting_id == m => {
+                Ok(Transition {
+                    next: S::Idle,
+                    effects: vec![],
+                })
+            }
             // Eventos de procesado de OTRA reunión (cola de fondo): se ignoran.
-            (_, E::ProcessingProgress { .. } | E::ProcessingFinished { .. } | E::ProcessingFailed { .. }) => Ok(stay()),
+            (_, E::ProcessingProgress { .. } | E::ProcessingFinished { .. } | E::ProcessingFailed { .. } | E::ProcessingCancelled { .. }) => {
+                Ok(stay())
+            }
 
             // Fin de llamada sin grabación en curso: nada que hacer.
             (S::Idle | S::Ready { .. } | S::Failed { .. } | S::Processing { .. } | S::Recovering { .. }, E::MeetingEnded { .. }) => {
@@ -530,6 +542,7 @@ impl SessionEvent {
             SessionEvent::ProcessingProgress { .. } => "processingProgress",
             SessionEvent::ProcessingFinished { .. } => "processingFinished",
             SessionEvent::ProcessingFailed { .. } => "processingFailed",
+            SessionEvent::ProcessingCancelled { .. } => "processingCancelled",
             SessionEvent::RecoveryRequired { .. } => "recoveryRequired",
             SessionEvent::RecoveryFinished { .. } => "recoveryFinished",
             SessionEvent::RecoveryFailed { .. } => "recoveryFailed",

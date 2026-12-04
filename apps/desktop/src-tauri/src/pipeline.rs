@@ -41,7 +41,8 @@ pub fn with_override(mut settings: Settings, o: &LlmOverride) -> Settings {
             match &mut cfg.kind {
                 ProviderKind::ClaudeCli { model, .. }
                 | ProviderKind::CodexCli { model, .. }
-                | ProviderKind::CursorCli { model, .. } => *model = Some(m),
+                | ProviderKind::CursorCli { model, .. }
+                | ProviderKind::OpenCodeCli { model, .. } => *model = Some(m),
                 ProviderKind::OpenAiCompatible { model, .. } | ProviderKind::Anthropic { model, .. } => *model = m,
                 ProviderKind::BuiltIn { model_id } => *model_id = m,
             }
