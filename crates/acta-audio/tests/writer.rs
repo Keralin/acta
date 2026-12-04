@@ -749,10 +749,79 @@ fn trim_only_accepts_a_cut_inside_the_recording() {
     push_n(&mut w, Track::Mic, 0, 20, 800);
     w.finish(StopReason::User, T0.plus_ms(2_000)).unwrap();
     finalize_audio(&layout, mid()).unwrap();
-    for end in [0, 2_000, 9_000] {
+    for end in [0, 2_001, 9_000] {
         assert!(matches!(trim_audio(&layout, mid(), MediaMs(end)), Err(PortError::InvalidInput(_))), "{end}");
     }
     assert_eq!(wav_len(&layout.track_wav(mid(), Track::Mic)), 32_000, "sin tocar nada");
+}
+
+/// Si falla lo que va después del audio (capturas, base de datos, reproceso),
+/// el mismo recorte se puede repetir: no da error ni corta más.
+#[test]
+fn trim_can_be_retried_at_the_same_point_after_a_partial_failure() {
+    use acta_audio::concat::{finalize_audio, trim_audio};
+    use acta_core::time::MediaMs;
+    let root = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(root.path());
+    let mut w = SegmentWriter::create(cfg(root.path(), 1), T0).unwrap();
+    push_n(&mut w, Track::Mic, 0, 30, 800);
+    push_n(&mut w, Track::System, 0, 30, 900);
+    w.finish(StopReason::User, T0.plus_ms(3_000)).unwrap();
+    finalize_audio(&layout, mid()).unwrap();
+
+    let first = trim_audio(&layout, mid(), MediaMs(1_500)).unwrap();
+    touch(&layout.diarization_cache_json(mid()));
+    let again = trim_audio(&layout, mid(), MediaMs(1_500)).unwrap();
+
+    assert_eq!(again, first);
+    assert_eq!(wav_len(&layout.mix_wav(mid())), 24_000);
+    assert!(!layout.diarization_cache_json(mid()).exists(), "las cachés se vuelven a borrar");
+    assert!(trim_audio(&layout, mid(), MediaMs(2_000)).is_err(), "lo ya borrado no vuelve");
+}
+
+#[test]
+fn trim_cuts_the_mix_even_with_a_single_track() {
+    use acta_audio::concat::{finalize_audio, trim_audio};
+    use acta_core::time::MediaMs;
+    let root = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(root.path());
+    let mut w = SegmentWriter::create(cfg(root.path(), 1), T0).unwrap();
+    push_n(&mut w, Track::Mic, 0, 30, 800);
+    w.finish(StopReason::User, T0.plus_ms(3_000)).unwrap();
+    finalize_audio(&layout, mid()).unwrap();
+    std::fs::remove_file(layout.track_wav(mid(), Track::System)).unwrap();
+
+    trim_audio(&layout, mid(), MediaMs(1_000)).unwrap();
+
+    assert_eq!(wav_len(&layout.track_wav(mid(), Track::Mic)), 16_000);
+    assert_eq!(wav_len(&layout.mix_wav(mid())), 16_000, "en la mezcla tampoco queda lo borrado");
+    assert!(!layout.track_wav(mid(), Track::System).exists());
+}
+
+#[test]
+fn trim_refuses_segment_paths_outside_the_meeting() {
+    use acta_audio::concat::{finalize_audio, trim_audio};
+    use acta_audio::writer::write_manifest_atomic;
+    use acta_core::PortError;
+    use acta_core::time::MediaMs;
+    let root = tempfile::tempdir().unwrap();
+    let layout = DataLayout::new(root.path());
+    let mut w = SegmentWriter::create(cfg(root.path(), 1), T0).unwrap();
+    push_n(&mut w, Track::Mic, 0, 30, 800);
+    w.finish(StopReason::User, T0.plus_ms(3_000)).unwrap();
+    finalize_audio(&layout, mid()).unwrap();
+    let victim = root.path().join("ajeno.wav");
+    std::fs::write(&victim, b"no tocar").unwrap();
+    let mut m = read_manifest(&layout, mid()).unwrap();
+    let mic = m.tracks.iter_mut().find(|t| t.track == Track::Mic).unwrap();
+    mic.segments[2].file = "../../ajeno.wav".into();
+    write_manifest_atomic(&layout, &m).unwrap();
+
+    let r = trim_audio(&layout, mid(), MediaMs(1_000));
+
+    assert!(matches!(r, Err(PortError::InvalidInput(_))), "{r:?}");
+    assert_eq!(std::fs::read(&victim).unwrap(), b"no tocar");
+    assert_eq!(wav_len(&layout.track_wav(mid(), Track::Mic)), 48_000, "el audio sigue entero");
 }
 
 /// La transcripción en vivo ve exactamente lo que se escribe (huecos incluidos).

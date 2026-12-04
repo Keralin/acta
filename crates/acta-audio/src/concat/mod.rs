@@ -13,7 +13,7 @@ use acta_core::time::MediaMs;
 use acta_core::{PortError, PortResult};
 use std::fs::OpenOptions;
 use std::io::BufWriter;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 fn spec(rate: u32) -> hound::WavSpec {
     hound::WavSpec {
@@ -88,8 +88,18 @@ fn write_zeros(w: &mut hound::WavWriter<BufWriter<std::fs::File>>, mut n: u64) -
 }
 
 /// Resuelve la ruta de un segmento del manifiesto (relativa a la reunión).
-fn segment_file(layout: &DataLayout, manifest: &SessionManifest, seg: &SegmentInfo) -> PathBuf {
-    layout.meeting_dir(manifest.meeting_id).join(&seg.file)
+fn segment_file(layout: &DataLayout, manifest: &SessionManifest, seg: &SegmentInfo) -> PortResult<PathBuf> {
+    inside(&layout.meeting_dir(manifest.meeting_id), &seg.file)
+}
+
+/// `rel` dentro de `dir`. Un manifiesto roto (ruta absoluta, `..`) no puede
+/// llevar a leer, truncar o borrar ficheros de fuera de la reunión.
+fn inside(dir: &Path, rel: &str) -> PortResult<PathBuf> {
+    let rel = Path::new(rel);
+    if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(PortError::InvalidInput(format!("El segmento «{}» sale de la carpeta de la reunión.", rel.display())));
+    }
+    Ok(dir.join(rel))
 }
 
 /// Une los segmentos de una pista en `audio/<track>.wav` (vía `.tmp` + rename).
@@ -120,7 +130,7 @@ pub fn concat_track(
                 write_zeros(w, start - pos)?;
                 pos = start;
             }
-            match read_segment_samples(&segment_file(layout, manifest, seg)) {
+            match read_segment_samples(&segment_file(layout, manifest, seg)?) {
                 Ok(samples) => {
                     for s in &samples {
                         w.write_sample(*s).map_err(io_err)?;
@@ -223,32 +233,37 @@ fn truncate_wav(path: &Path, keep: u64) -> PortResult<()> {
 /// las cachés del pipeline, que hablan de la grabación entera: hay que
 /// reprocesar desde transcribir.
 ///
-/// Las pistas van primero y el manifiesto al final: si algo falla a medias,
-/// el manifiesto sigue diciendo la duración vieja y el recorte se puede repetir.
+/// Repetir el recorte en el mismo punto (ya recortado) es válido y no cambia
+/// el audio: así se reintenta si lo que va después (capturas, base de datos,
+/// reproceso) falló a medias.
 pub fn trim_audio(layout: &DataLayout, meeting_id: MeetingId, end: MediaMs) -> PortResult<SessionManifest> {
     let mut manifest = read_manifest(layout, meeting_id)?;
     let rate = u64::from(manifest.format.sample_rate);
     let cut = end.0 * rate / 1000;
-    if cut == 0 || cut >= total_samples(&manifest) {
+    if cut == 0 || cut > total_samples(&manifest) {
         return Err(PortError::InvalidInput("El corte tiene que caer dentro de la grabación.".into()));
     }
 
-    for track in Track::ALL {
-        let wav = layout.track_wav(meeting_id, track);
+    // Antes de tocar nada: un manifiesto roto no deja el audio a medio cortar.
+    let dir = layout.meeting_dir(meeting_id);
+    for seg in manifest.tracks.iter().flat_map(|t| &t.segments) {
+        inside(&dir, &seg.file)?;
+    }
+
+    // La mezcla se suma muestra a muestra: cortarla da lo mismo que rehacerla,
+    // y vale también si solo queda una pista.
+    let wavs = Track::ALL.iter().map(|t| layout.track_wav(meeting_id, *t)).chain([layout.mix_wav(meeting_id)]);
+    for wav in wavs {
         if wav.exists() {
             truncate_wav(&wav, cut)?;
         }
     }
-    if Track::ALL.iter().all(|t| layout.track_wav(meeting_id, *t).exists()) {
-        mixdown(layout, &manifest)?;
-    }
 
-    let dir = layout.meeting_dir(meeting_id);
     for t in &mut manifest.tracks {
         let mut kept = Vec::with_capacity(t.segments.len());
         for mut seg in std::mem::take(&mut t.segments) {
             let start = segment_start_samples(&seg, rate);
-            let file = dir.join(&seg.file);
+            let file = inside(&dir, &seg.file)?;
             if start >= cut {
                 remove_if_exists(&file)?;
                 continue;
@@ -284,7 +299,7 @@ pub fn trim_audio(layout: &DataLayout, meeting_id: MeetingId, end: MediaMs) -> P
 /// Borra los segmentos ya concatenados (llamar solo tras `finalize_audio` correcto).
 pub fn remove_segments(layout: &DataLayout, manifest: &SessionManifest) -> PortResult<()> {
     for seg in manifest.tracks.iter().flat_map(|t| t.segments.iter()) {
-        match std::fs::remove_file(segment_file(layout, manifest, seg)) {
+        match std::fs::remove_file(segment_file(layout, manifest, seg)?) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
