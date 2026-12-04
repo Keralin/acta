@@ -237,6 +237,28 @@ async fn trimming_a_meeting_drops_everything_after_the_cut_and_reprocesses_it() 
     assert!(matches!(r.core.meeting_trim(MeetingId::from_u128(999), MediaMs(1)).await, Err(PortError::NotFound(_))));
 }
 
+#[tokio::test]
+async fn while_a_meeting_is_being_trimmed_it_cannot_be_trimmed_reprocessed_or_deleted() {
+    use acta_core::processing::ReprocessRequest;
+    let r = rig().await;
+    let id = meeting(&r.core, 4).await;
+    let ready = MeetingPatch { status: Some(MeetingStatus::Ready), duration: Some(MediaMs(3_000)), ..MeetingPatch::default() };
+    r.core.store.patch_meeting(id, ready).await.unwrap();
+    // Otro recorte de la misma reunión a medias.
+    r.core.trimming.lock().unwrap().insert(id);
+
+    let trim = r.core.meeting_trim(id, MediaMs(1_500)).await;
+    let reprocess = r.core.meeting_reprocess(ReprocessRequest { meeting_id: id, steps: vec![], llm: None }).await;
+
+    assert!(matches!(trim, Err(PortError::InvalidInput(_))), "{trim:?}");
+    assert!(matches!(reprocess, Err(PortError::InvalidInput(_))), "{reprocess:?}");
+    let delete = r.core.meeting_delete(id).await;
+    assert!(matches!(delete, Err(PortError::InvalidInput(_))), "{delete:?}");
+    assert!(r.core.store.get_meeting(id).await.unwrap().is_some(), "sigue ahí");
+    r.core.trimming.lock().unwrap().remove(&id);
+    assert!(r.core.meeting_reprocess(ReprocessRequest { meeting_id: id, steps: vec![], llm: None }).await.is_ok());
+}
+
 #[test]
 fn the_trim_command_is_in_the_contract() {
     assert_eq!(acta_core::api::command_names::MEETING_TRIM, "meeting_trim");

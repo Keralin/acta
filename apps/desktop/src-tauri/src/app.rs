@@ -32,7 +32,7 @@ use acta_llm::providers::{DefaultProviderFactory, test_provider};
 use acta_store::SqliteStore;
 use acta_store::secrets::{SecretStore, secret_ref_for_provider};
 use futures::StreamExt;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::sync::oneshot;
@@ -70,6 +70,27 @@ pub struct AppCore {
     pub cancels: Cancels,
     /// Transcripción en vivo de cada grabación (de esta ejecución).
     pub live_sessions: acta_audio::supervisor::LiveSessions,
+    /// Reuniones con un recorte en marcha: ni otro recorte, ni reproceso, ni borrado a la vez.
+    pub trimming: Arc<Mutex<HashSet<MeetingId>>>,
+}
+
+/// Marca una reunión como «recortándose» mientras vive; la suelta al salir,
+/// también si el recorte falla a medias.
+struct TrimClaim(Arc<Mutex<HashSet<MeetingId>>>, MeetingId);
+
+impl TrimClaim {
+    fn take(set: &Arc<Mutex<HashSet<MeetingId>>>, id: MeetingId) -> PortResult<Self> {
+        if !set.lock().unwrap_or_else(|p| p.into_inner()).insert(id) {
+            return Err(PortError::InvalidInput("Ya se está recortando esta reunión.".into()));
+        }
+        Ok(Self(set.clone(), id))
+    }
+}
+
+impl Drop for TrimClaim {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.1);
+    }
 }
 
 pub struct CoreDeps {
@@ -154,6 +175,7 @@ impl AppCore {
             llm_overrides,
             cancels: Arc::default(),
             live_sessions,
+            trimming: Arc::default(),
         })
     }
 
@@ -390,6 +412,9 @@ impl AppCore {
         if Self::recording_meeting(&snap.state) == Some(id) {
             return Err(PortError::InvalidInput("Para la grabación antes de borrarla.".into()));
         }
+        if self.trimming.lock().unwrap_or_else(|p| p.into_inner()).contains(&id) {
+            return Err(PortError::InvalidInput("Espera a que termine el recorte para borrarla.".into()));
+        }
         self.store.delete_meeting(id).await?;
         match tokio::fs::remove_dir_all(self.layout.meeting_dir(id)).await {
             Ok(()) => Ok(()),
@@ -401,10 +426,13 @@ impl AppCore {
     /// «Recortar aquí»: lo grabado desde `end` (audio, capturas, lo transcrito)
     /// se borra y la reunión se vuelve a procesar entera, sin ese tramo.
     pub async fn meeting_trim(&self, id: MeetingId, end: acta_core::time::MediaMs) -> PortResult<()> {
+        let _claim = TrimClaim::take(&self.trimming, id)?;
         let meeting = self.store.get_meeting(id).await?.ok_or_else(|| PortError::NotFound("No existe esa reunión.".into()))?;
         if !matches!(meeting.status, MeetingStatus::Ready | MeetingStatus::Failed) {
             return Err(PortError::InvalidInput("Espera a que la reunión termine de grabarse y procesarse.".into()));
         }
+        // Un reproceso de esta reunión aún en cola leería el audio a medio cortar.
+        self.supervisor.cancel_processing(id).await?;
         let layout = self.layout.clone();
         let manifest = tokio::task::spawn_blocking(move || acta_audio::concat::trim_audio(&layout, id, end))
             .await
@@ -424,12 +452,15 @@ impl AppCore {
             ..MeetingPatch::default()
         };
         self.store.patch_meeting(id, patch).await?;
-        self.meeting_reprocess(ReprocessRequest { meeting_id: id, steps: vec![], llm: None }).await
+        self.supervisor.reprocess(id, vec![])
     }
 
     pub async fn meeting_reprocess(&self, request: ReprocessRequest) -> PortResult<()> {
         if self.store.get_meeting(request.meeting_id).await?.is_none() {
             return Err(PortError::NotFound("No existe esa reunión.".into()));
+        }
+        if self.trimming.lock().unwrap_or_else(|p| p.into_inner()).contains(&request.meeting_id) {
+            return Err(PortError::InvalidInput("Espera a que termine el recorte; después se reprocesa sola.".into()));
         }
         if let Some(o) = request.llm {
             self.check_provider(&o.provider_id)?;
