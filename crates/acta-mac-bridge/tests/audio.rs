@@ -208,6 +208,38 @@ async fn rearm_stops_and_starts_again_with_the_same_args_on_the_same_stream() {
     client.shutdown().await.unwrap();
 }
 
+/// Con el sidecar atascado, el audio atrasado sale justo antes de responder a
+/// `capture.stop`. Es de la captura vieja: tiene que ir ANTES de `Restarted`
+/// (detrás se colocaría en otro minuto y taparía el audio nuevo).
+#[tokio::test]
+async fn rearm_delivers_the_backlog_of_the_old_capture_before_restarted() {
+    let late = event(
+        "audio.frame",
+        r#"{"track":"system","seq":200,"pts_us":20000000,"sample_rate":16000,"channels":1,"format":"s16le","data":"AQD+/w=="}"#,
+    );
+    let cases = audio_cases().replace(
+        &format!("capture.stop) {};;", ok("{}")),
+        &format!("capture.stop) {late}; {late}; {};;", ok("{}")),
+    );
+    assert!(cases.contains(&late));
+    let dir = tempfile::tempdir().unwrap();
+    let client = start(dir.path(), &cases).await;
+    let source = MacAudioSource::new(client.clone());
+    let (_, mut stream) = source.start(request()).await.unwrap();
+    assert!(matches!(next(&mut stream).await, AudioEvent::Frame(f) if f.seq == 0));
+    source.rearm().await.unwrap();
+    for _ in 0..2 {
+        match next(&mut stream).await {
+            AudioEvent::Frame(f) => assert_eq!((f.seq, f.pts_us), (200, 20_000_000)),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(matches!(next(&mut stream).await, AudioEvent::Restarted { .. }));
+    assert!(matches!(next(&mut stream).await, AudioEvent::Frame(f) if f.seq == 0));
+    source.stop().await.unwrap();
+    client.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn giving_up_fails_both_tracks_and_ends_stream() {
     let dir = tempfile::tempdir().unwrap();
