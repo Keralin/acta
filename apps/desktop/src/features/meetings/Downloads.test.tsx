@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockApi } from "../../api";
 import { sampleMeeting } from "../../api/mock";
 import { ApiProvider } from "../../app/ApiContext";
@@ -25,6 +25,67 @@ function detail(
 }
 
 describe("descargas de la reunión", () => {
+  describe("copiar acta", () => {
+    class FakeItem {
+      constructor(readonly data: Record<string, Blob>) {}
+    }
+    // El Blob de jsdom no tiene text().
+    const read = (b: Blob) =>
+      new Promise<string>((done) => {
+        const r = new FileReader();
+        r.onload = () => done(String(r.result));
+        r.readAsText(b);
+      });
+    const clipboard = (methods: object) => {
+      const u = userEvent.setup();
+      vi.stubGlobal("ClipboardItem", FakeItem);
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: methods });
+      return u;
+    };
+    const withNote = () =>
+      detail(true, (x) => {
+        x.minutes!.summaryMd += "\n\n## Nota personal\n\nPedir descuento";
+      });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it("copia con formato y en Markdown, sin la nota personal, y dice dónde pegarla", async () => {
+      const write = vi.fn((_: FakeItem[]) => Promise.resolve());
+      const u = clipboard({ write });
+      const { d } = withNote();
+      await u.click(await screen.findByRole("button", { name: "Copiar acta" }));
+      expect(await screen.findByRole("button", { name: "Copiado" })).toBeInTheDocument();
+      expect(screen.getByRole("status")).toHaveTextContent(/Google Docs/);
+      const data = write.mock.calls[0]![0][0]!.data;
+      const html = await read(data["text/html"]!);
+      const md = await read(data["text/plain"]!);
+      expect(html).toContain(`<h1>${d.meeting.title}</h1>`);
+      expect(html).toContain("<h2>Tareas</h2>");
+      expect(html).toMatch(/^<div style="color:#000">/);
+      expect(html).toContain("<li>Enviar presupuesto");
+      expect(md).toContain("- [ ] Enviar presupuesto");
+      expect(html + md).not.toContain("Pedir descuento");
+    });
+
+    it("si no se puede copiar con formato, copia el Markdown", async () => {
+      const writeText = vi.fn((_: string) => Promise.resolve());
+      const u = clipboard({ write: () => Promise.reject(new Error("no")), writeText });
+      withNote();
+      await u.click(await screen.findByRole("button", { name: "Copiar acta" }));
+      await screen.findByRole("button", { name: "Copiado" });
+      expect(writeText.mock.calls[0]![0]).toContain("## Tareas");
+    });
+
+    it("si no se puede copiar, lo dice", async () => {
+      const no = () => Promise.reject(new Error("no"));
+      const u = clipboard({ write: no, writeText: no });
+      withNote();
+      await u.click(await screen.findByRole("button", { name: "Copiar acta" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/No se ha podido copiar/);
+    });
+  });
+
   it("descarga la transcripción en texto y en markdown y avisa de dónde queda", async () => {
     const { controls, d } = detail();
     await userEvent.click(await screen.findByRole("button", { name: "Descargar" }));

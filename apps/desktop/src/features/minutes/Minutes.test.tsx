@@ -51,6 +51,11 @@ describe("MinutesTab", () => {
     expect(onSeek).toHaveBeenCalledWith(60_000);
   });
 
+  it("enseña el botón de copiar aunque no se sepa quién generó el acta", () => {
+    render(<MinutesTab minutes={minutes} copy={<button type="button">Copiar acta</button>} onToggleTask={() => {}} onSeek={() => {}} />);
+    expect(within(screen.getByRole("region", { name: "Resumen" })).getByRole("button", { name: "Copiar acta" })).toBeInTheDocument();
+  });
+
   it("sin acta muestra un aviso", () => {
     render(<MinutesTab minutes={null} onToggleTask={() => {}} onSeek={() => {}} />);
     expect(screen.getByText("Todavía no hay acta")).toBeInTheDocument();

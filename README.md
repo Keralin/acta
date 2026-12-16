@@ -47,7 +47,7 @@ Muchas herramientas de actas de reunión mandan el audio a la nube de otra empre
 |---|---|
 | **Detecta la llamada** | Avisa con una pastilla flotante cuando empieza una reunión de Teams o Meet, y propone parar cuando termina. Si no respondes, para sola tras un rato de silencio. |
 | **Transcript con hablantes** | Tú, más los demás con nombre: los saca de la interfaz de Teams y recuerda las voces entre reuniones (siempre confirmadas por ti). |
-| **Acta** | Resumen, decisiones y action items. Separa **tus tareas** de las de los demás. |
+| **Acta** | Resumen, decisiones y action items. Separa **tus tareas** de las de los demás. Se copia con formato para pegarla en Google Docs, Notion o un correo. |
 | **Escaleta y línea de tiempo** | La reunión como árbol de temas, con salto al minuto exacto del audio. |
 | **Capturas** | Imágenes de la pantalla compartida, opcionales y desactivadas por defecto. |
 | **Grupos** | Agrupa reuniones a mano o deja que acta te sugiera grupos parecidos. |

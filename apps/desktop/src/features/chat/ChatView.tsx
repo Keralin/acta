@@ -1,7 +1,8 @@
-import { ArrowDown, ArrowUp, Check, Copy, Quote, RotateCw, Sparkles, Square, TriangleAlert } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowDown, ArrowUp, Quote, RotateCw, Sparkles, Square, TriangleAlert } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
 import type { AvailableProvider, ChatMessage, Citation } from "../../api";
 import { Markdown, citationLabel } from "../../shared/Markdown";
+import { CopyButton } from "../../shared/ui/CopyButton";
 import { useStickToBottom } from "../../shared/useStickToBottom";
 import { ModelPicker } from "./ModelPicker";
 import type { ChatModel, ModelChoice } from "./useChatModel";
@@ -47,32 +48,6 @@ function Mark({ pulse }: { pulse?: boolean }) {
     <span className={`msg-mark${pulse ? " msg-mark-pulse" : ""}`} aria-hidden>
       <Sparkles size={13} strokeWidth={2.1} />
     </span>
-  );
-}
-
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const id = setTimeout(() => setCopied(false), 1600);
-    return () => clearTimeout(id);
-  }, [copied]);
-  const label = copied ? "Copiado" : "Copiar respuesta";
-  return (
-    <button
-      type="button"
-      className="msg-action"
-      aria-label={label}
-      title={label}
-      onClick={() => {
-        void navigator.clipboard?.writeText(text).then(
-          () => setCopied(true),
-          () => {},
-        );
-      }}
-    >
-      {copied ? <Check size={13} strokeWidth={2.6} aria-hidden /> : <Copy size={13} strokeWidth={2} aria-hidden />}
-    </button>
   );
 }
 
@@ -175,7 +150,7 @@ export function ChatView({
                   <div className="msg-foot">
                     {wasStopped ? <span className="msg-stopped">Respuesta detenida</span> : null}
                     {providerName ? <span className="msg-provider">{providerName}</span> : null}
-                    {content ? <CopyButton text={content} /> : null}
+                    {content ? <CopyButton label="Copiar respuesta" text={content} /> : null}
                     {onRetry && m.id === lastAssistant && !busy && !error ? (
                       <button type="button" className="msg-action" aria-label="Reintentar" title="Volver a preguntar" onClick={onRetry}>
                         <RotateCw size={13} strokeWidth={2.1} aria-hidden />

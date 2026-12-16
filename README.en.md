@@ -47,7 +47,7 @@ Many meeting-minutes tools send your audio to some other company's cloud. acta d
 |---|---|
 | **Detects the call** | A floating pill tells you when a Teams or Meet meeting starts, and offers to stop when it ends. If you don't answer, it stops by itself after a while of silence. |
 | **Transcript with speakers** | You, plus the others by name: it reads them from the Teams interface and remembers voices between meetings (always confirmed by you). |
-| **Minutes** | Summary, decisions and action items. It separates **your tasks** from everyone else's. |
+| **Minutes** | Summary, decisions and action items. It separates **your tasks** from everyone else's. Copy it with formatting to paste it into Google Docs, Notion or an email. |
 | **Outline and timeline** | The meeting as a tree of topics, with a jump to the exact minute of the audio. |
 | **Screenshots** | Images of the shared screen, optional and off by default. |
 | **Groups** | Group meetings by hand, or let acta suggest similar ones. |

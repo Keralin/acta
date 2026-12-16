@@ -13,6 +13,7 @@ interface Ctx {
   onCitation?: (c: Citation) => void;
   onTime?: (ms: number) => void;
   openUrl(url: string): void;
+  document?: boolean;
 }
 
 /** «01:05» o «1:02:03» → ms. */
@@ -152,7 +153,8 @@ function blocks(source: string, ctx: Ctx): ReactNode[] {
     const heading = /^(#{1,6})\s+(.*)$/.exec(line);
     if (heading) {
       flush();
-      const Tag = heading[1]!.length <= 2 ? "h3" : "h4";
+      const level = heading[1]!.length;
+      const Tag = ctx.document ? (`h${level}` as "h1") : level <= 2 ? "h3" : "h4";
       out.push(<Tag key={out.length}>{inline(heading[2] ?? "", ctx)}</Tag>);
       i += 1;
       continue;
@@ -234,10 +236,12 @@ interface Props {
   onCitation?: (c: Citation) => void;
   /** Con esto, cada `[mm:ss]` es un botón que salta a ese minuto (respuestas del directo). */
   onTime?: (ms: number) => void;
+  /** Para sacarlo de acta: respeta los niveles de encabezado (dentro van por debajo de los de la página). */
+  document?: boolean;
 }
 
-export function Markdown({ source, citations = [], onCitation, onTime }: Props) {
+export function Markdown({ source, citations = [], onCitation, onTime, document }: Props) {
   const api = useApi();
-  const ctx: Ctx = { citations, onCitation, onTime, openUrl: (url) => void api.openExternalUrl(url) };
+  const ctx: Ctx = { citations, onCitation, onTime, document, openUrl: (url) => void api.openExternalUrl(url) };
   return <div className="md">{blocks(source, ctx)}</div>;
 }

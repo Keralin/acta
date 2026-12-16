@@ -3,6 +3,7 @@ import type { Citation, LiveSegment, LlmOverride, MeetingDetail, ProcessingStep,
 import { useApi, useApiEvent } from "../../app/ApiContext";
 import { ChevronLeft, FolderOpen, Pencil, Scissors, Trash2, TriangleAlert, X } from "lucide-react";
 import { formatDay, formatDuration, formatTime, platformLabel } from "../../shared/format";
+import { CopyButton } from "../../shared/ui/CopyButton";
 import { StarButton } from "../../shared/ui/Star";
 import { AvatarStack, Badge, EmptyState, IconButton, PlatformIcon, Tabs, errorMessage, type TabDef } from "../../shared/ui/ui";
 import { CapturesContainer } from "../captures/CapturesContainer";
@@ -10,6 +11,7 @@ import { ChatContainer } from "../chat/ChatContainer";
 import { GroupPicker } from "../groups/GroupPicker";
 import { EscaletaTab } from "../escaleta/EscaletaTab";
 import { MinutesTab } from "../minutes/MinutesTab";
+import { minutesHtml, minutesMarkdown } from "../minutes/minutesMarkdown";
 import { AudioPlayer } from "../player/AudioPlayer";
 import { PlayerProvider, usePlayer } from "../player/PlayerContext";
 import { TimelineTab } from "../timeline/TimelineTab";
@@ -156,6 +158,7 @@ function Body({ meetingId, initialSeekMs, onBack, onOpenMeeting, detail, voicepr
   const minutesLlm = defaultProvider ? { provider: defaultProvider.label, model: providerModel(defaultProvider) } : undefined;
   const author = settings && detail.minutes ? providerById(settings, detail.minutes.provider) : null;
   const generatedBy = detail.minutes ? (author ? providerDisplay(author, detail.minutes.model) : null) : null;
+  const minutesMd = detail.minutes ? minutesMarkdown(meeting, detail.minutes) : null;
 
   const onCitation = (c: Citation) => (c.meetingId === meetingId ? player.seek(c.at) : onOpenMeeting(c.meetingId, c.at));
 
@@ -289,6 +292,20 @@ function Body({ meetingId, initialSeekMs, onBack, onOpenMeeting, detail, voicepr
               pending={meeting.status === "processing"}
               generatedBy={generatedBy}
               regenerate={detail.minutes && meeting.status === "ready" ? <RetryMenu quiet label="Regenerar el acta" menuLabel="Regenerar con…" loadProviders={() => api.llmProvidersAvailable()} onRetry={(llm) => retry(MINUTES_STEPS, llm)} /> : null}
+              copy={
+                minutesMd ? (
+                  <CopyButton
+                    labelled
+                    label="Copiar acta"
+                    text={minutesMd}
+                    html={() => minutesHtml(minutesMd)}
+                    onResult={(ok) => {
+                      setActionError(ok ? null : "No se ha podido copiar el acta.");
+                      setNotice(ok ? "Acta copiada. Pégala en Google Docs, Notion o un correo." : null);
+                    }}
+                  />
+                ) : null
+              }
               onReadTranscript={hasTranscript || liveSegments.length > 0 ? () => setTab("transcript") : undefined}
               onSeek={player.seek}
               onToggleTask={(id, done) => void run(() => api.actionItemSetDone(id, done))}

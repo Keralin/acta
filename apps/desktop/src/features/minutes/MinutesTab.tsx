@@ -15,6 +15,8 @@ interface Props {
   generatedBy?: string | null;
   /** «Regenerar con…», en la cabecera del resumen. */
   regenerate?: ReactNode;
+  /** «Copiar acta», en la cabecera del resumen. */
+  copy?: ReactNode;
   /** Atajo a la transcripción mientras llega el acta. */
   onReadTranscript?(): void;
 }
@@ -65,7 +67,7 @@ function TaskList({ title, icon, empty, items, onToggleTask, onSeek }: { title: 
   );
 }
 
-export function MinutesTab({ minutes, onToggleTask, onSeek, pending, generatedBy, regenerate, onReadTranscript }: Props) {
+export function MinutesTab({ minutes, onToggleTask, onSeek, pending, generatedBy, regenerate, copy, onReadTranscript }: Props) {
   if (!minutes) {
     if (pending) {
       return (
@@ -87,13 +89,14 @@ export function MinutesTab({ minutes, onToggleTask, onSeek, pending, generatedBy
         <div className="card-head">
           <Sparkles size={15} strokeWidth={1.9} aria-hidden />
           <h3>Resumen</h3>
-          {generatedBy || regenerate ? (
+          {generatedBy || regenerate || copy ? (
             <span className="card-tools">
               {generatedBy ? (
                 <span className="card-count" title="Proveedor y modelo que generaron esta acta">
                   {generatedBy}
                 </span>
               ) : null}
+              {copy}
               {regenerate}
             </span>
           ) : null}
