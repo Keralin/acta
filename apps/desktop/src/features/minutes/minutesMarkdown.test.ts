@@ -21,6 +21,12 @@ describe("minutesMarkdown", () => {
     expect(minutesMarkdown(meeting, { ...minutes!, decisions: [], actionItems: [] })).not.toContain("##");
   });
 
+  it("un salto de línea en una tarea o decisión no parte la lista", () => {
+    const md = minutesMarkdown(at, { ...minutes!, decisions: [{ ...minutes!.decisions[0]!, text: "Lanzar\n\nel lunes" }], actionItems: [{ ...task, text: "Enviar\npresupuesto" }] });
+    expect(md).toContain("- Lanzar el lunes\n");
+    expect(md).toContain("- [ ] Enviar presupuesto (Edu, viernes)\n");
+  });
+
   it("nunca incluye la nota personal", () => {
     const md = minutesMarkdown(meeting, { ...minutes!, summaryMd: "## Plan\n\n- Uno\n\n## Nota personal\n\nPedir descuento a Ana\n\n## Otra cosa mía\n\nSecreto" });
     expect(md).toContain("## Plan\n\n- Uno\n\n## Decisiones");
